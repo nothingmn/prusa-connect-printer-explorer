@@ -1,24 +1,34 @@
 # UI specification — the two screens
 
-Two screens, and nothing else: the **Files** screen (a results grid) and the **File details**
-screen. Both live in the module's own UI bundle, which the host serves; neither leaves the module's
-page. Requirement IDs refer to `docs/product-requirements.md`, and field names refer to
-`docs/data-model.md`.
+Two screens, and nothing else: the **Explorer** (the landing page — the printer list and the live view
+of one printer on the left, the results grid on the right) and the **File details** screen. Both live in
+the module's own UI bundle, which the host serves; neither leaves the module's page. Requirement IDs
+refer to `docs/product-requirements.md`, and field names refer to `docs/data-model.md`.
 
 Written to be built from without asking a question: every control, every label, every state and every
-order is stated. Where a value's formatting could be guessed, it is given.
+order is stated. Where a value's formatting could be guessed, it is given. The eight-column grid, its 25
+rows, its numbered paging at the bottom right and its two row actions are unchanged by the landing page
+that now surrounds it.
 
 ## 1. Screens and routes
 
-| Screen | Route (relative to the module's mount) | Opened by |
-| --- | --- | --- |
-| Files | `/` (the module page's default screen) | The module's entry in the host's navigation |
-| File details | `/details?path=<the file's path, URL-encoded>` | **View Details** on a row, or a direct link |
+The **Explorer** is the landing page: the printer list and the live view of one printer on the left, the
+results grid on the right. The **File details** screen is its own page. Both live in the bundle, and
+neither leaves the module's page.
 
-Both are routes of the module's UI bundle, and both read their state from the URL, so a reload, a
-shared link and the browser's back button all land on the same screen with the same content. Neither
-screen navigates outside the module's page, and neither opens the host's own device pages or a
-PrusaLink page.
+| Screen | Route | Opened by |
+| --- | --- | --- |
+| Explorer (the default landing page) | `#/` | The module's entry in the host's navigation; it is the route the bundle opens with |
+| Explorer with a printer live | `#/?printer=<the printer's device id>` | Choosing a printer in the left pane |
+| File details | `#/details?path=<the file's path, URL-encoded>` | **View Details** on a row, or a direct link |
+
+Both are **hash routes of the single-page bundle**, not module registrations. The host serves the
+bundle at its declared `ui.entry` path, the module registers no catch-all, and the bundle resolves
+`#/…` itself once the page has loaded — so a deep link to `#/details?path=…` works and the OpenAPI
+path set stays exactly the nine registrations listed in §6. Both screens read their state from the
+URL, so a reload, a shared link and the browser's back button all land on the same screen with the
+same content. Neither screen navigates outside the module's page, and neither opens the host's own
+device pages or a PrusaLink page.
 
 ## 2. Conventions that apply to both screens
 
@@ -35,43 +45,115 @@ PrusaLink page.
 | Failure text | The module's own plain sentence. The server's or the printer's own error text is never rendered on a screen; it goes to the module's log. |
 | Language | Plain, lower-case sentences. No exclamation marks, no jargon, no internal identifiers on screen. |
 
-## 3. Screen 1 — Files (the results grid)
+## 3. Screen 1 — Explorer (the landing page)
+
+The module's first screen. It is one page with a left pane that always shows the printers and the
+selected printer's live work, and a right pane that is the results grid — the grid of the earlier
+drafts, unchanged (FR-100).
 
 ### 3.1 Layout, top to bottom, in this order
 
 ```
-┌──────────────────────────────────────────────────────────────────────────────────────────┐
-│  ┌────────────────────────────────┐                                                       │
-│  │ Search files…                  │          1,248 files · index built 2 minutes ago       │  1
-│  └────────────────────────────────┘                                                       │
-├──────┬──────────────────────────┬──────────────┬──────────────┬──────────────┬────────┬────┤
-│      │ Filename             ▲   │ Material  ↕  │ Modified  ↕  │ Last printed │ Durat… │ …  │  2
-│      │                          │ [Any        ▾│ [Any       ▾]│ [Any       ▾]│ [Any  ▾│    │  3
-├──────┼──────────────────────────┼──────────────┼──────────────┼──────────────┼────────┼────┤
-│  ▭   │ skull-bowl_0.4n_0.2mm…   │ PLA          │ 2026-11-02   │ 3 days ago   │ 8h 44m │  4 │  4
-│      │ /RICH/SKULL              │              │              │              │        │    │
-├──────┼──────────────────────────┼──────────────┼──────────────┼──────────────┼────────┼────┤
-│  ▭   │ fence-post_0.4n_0.2mm…   │ PETG         │ 2026-10-18   │ never        │ 2h 10m │  0 │  5
-│      │ /RICH/FENCE              │              │              │              │        │    │
-│  ⋮   │                          │              │              │              │        │    │
-├──────┴──────────────────────────┴──────────────┴──────────────┴──────────────┴────────┴────┤
-│                                                              ‹  1  2  3  …  12  13  ›        │  6
-└──────────────────────────────────────────────────────────────────────────────────────────┘
+┌──────────────────────────────┬──────────────────────────────────────────────────────────────┐
+│ Printers                     │  [ Search files…            ]   1,248 files · built 2 min ago│  1
+│                              │                                                              │
+│ fence        FINISHED     ●  │  Filename ▲   Material ↕   Modified ↕   Last printed   …     │  2
+│ skull        PRINTING     ●  │  [Any ▾]      [Any ▾]      [Any ▾]      [Any ▾]        …     │  3
+├──────────────────────────────┼──────────────────────────────────────────────────────────────┤
+│                              │  ▭  skull-bowl_0.4n_0.2mm…  PLA  2026-11-02  3 days  8h 44m  │  4
+│                              │     /rich/skull                                              │
+│                              │  ▭  fence-post_0.4n_0.2mm…  PETG 2026-10-18  never   2h 10m  │  5
+│                              │     /rich/fence                                              │
+│                              │  ⋮                                                           │
+├──────────────────────────────┼──────────────────────────────────────────────────────────────┤
+│ Now printing                 │                                ‹  1  2  3  …  12  13  ›      │
+│ ┌────────┐  skull-bowl_0.4n  │                                                              │
+│ │preview │  MK4IS · 42 %     │                                                              │
+│ └────────┘  3h 12m left      │                                                              │
+│ job 8891 · PRINTING          │                                                              │
+│ File · Slicer · Summary      │                                                              │
+│ Print history · 4 rows       │                                                              │
+└──────────────────────────────┴──────────────────────────────────────────────────────────────┘
+       A             B   C                                                          1–6
 ```
 
 | Band | What it is | Requirement |
 | --- | --- | --- |
-| 1 | The top row: the search input on the left, the total count line on the right. Nothing else sits in this row. | FR-9, FR-65 |
+| A | The left pane's printer list: one row per printer the caller can see, each with an enabled switch, its name, its own state word, its connection and its index state. | FR-101, FR-108, FR-111 |
+| B | The left pane's live header: the selected printer's name and state and, while it prints, the job's state word, progress, time left and job id. | FR-102, FR-103 |
+| C | The left pane's live file detail: the thumbnail and the file's own groups and print history, drawn as the details page draws them. Present only while the selected printer is printing. | FR-102 |
+| 1 | The right pane's top row: the search input on the left, the total count line on the right; when more than one printer is visible, one printer filter between them. | FR-9, FR-65, FR-99 |
 | 2 | The header row: one header per column, each filterable and sortable column carrying its sort control in the header itself. | FR-22, FR-31 |
 | 3 | The filter row: one filter control per filterable column, sitting directly under that column's header. | FR-15 |
 | 4–5 | The data rows: 25 per page, one line each for the row plus a second line inside the filename cell. | FR-27, FR-33 |
-| 6 | The paging control, at the bottom right. | FR-28 |
+| 6 | The paging control, at the bottom right of the right pane. | FR-28 |
 
-Nothing else is on the screen: no toolbar, no bulk-selection bar, no column chooser, no export, no
-"upload" or "new folder" control, no breadcrumb. The three bands and the two controls specified here
-are the whole surface.
+Nothing else is on the screen. The forbidden controls are listed once, in FR-39 — no toolbar, no
+bulk-selection bar, no column chooser, no export, no "upload" or "new folder" control, no breadcrumb —
+and the bands above are the whole surface: three bands in the left pane, and the right pane's three
+bands plus the two controls it already had.
 
-### 3.2 Band 1 — the top row
+### 3.2 The left pane — the printer list (band A)
+
+- Width 300–360 px, fixed; the right pane takes the remainder. The pane scrolls on its own, and a
+  left-pane refresh never moves the right pane's scroll position (FR-105).
+- Heading `Printers`, right-aligned count once there is more than one: `Printers · 2`.
+- One row per printer, in this order: an **enabled switch** (FR-108), the printer's name, the printer's
+  own state word, its connection, and a second line carrying its index state.
+  - The switch is a checkbox labelled for assistive technology *Index <printer name>*. Turning it off
+    takes effect immediately and does not change which printer is selected.
+  - The state word is the printer's own, in a monospace face and never paraphrased: `FINISHED`,
+    `PRINTING`, `IDLE` as the host reports them.
+  - Connection is a filled dot with `connected`, or a hollow dot with `not answering`. Colour is never
+    the only signal.
+- The row is a button, not a link: activating it writes `printer=<device id>` into the URL and redraws
+  the live view at once, without waiting for the next refresh. The selected row is marked with a left
+  border and `aria-selected="true"` (FR-101).
+- The switch is disabled, with its reason in its title, when the caller may not operate that printer —
+  the switch is an operator action, not a viewer's (FR-108). The row still selects normally.
+- Rows are ordered by name, case-insensitive, ascending. A printing printer is **not** moved to the
+  top: a list that reorders under the pointer is a trap.
+- The index-state line is one of these, in this order of precedence:
+
+| Situation | The second line reads |
+| --- | --- |
+| Switched off by the operator | `not enabled by this extension · you switched it off` |
+| Excluded by the `printer` setting | `not enabled by this extension · the printer setting names another printer` |
+| Grant missing | `needs the operator grant` |
+| Stick out | `the USB stick is out` |
+| First pass running | `indexing — 812 files so far` |
+| Read failed | `the printer is not answering` |
+| Never read | `not read yet` |
+| Complete | `1,248 files · read 2 hours ago` |
+
+- No printer visible: the pane holds one line, `no printer available`, and nothing else (FR-104).
+- A printer's row never links anywhere: no device page, no address, no PrusaLink page (§5).
+
+### 3.3 The left pane — the live view (bands B and C)
+
+The live view sits under the list, behind a hairline rule, and it has exactly five states. Every one
+is written out in words; none is a blank area (FR-102 to FR-104).
+
+| State | When | What is drawn |
+| --- | --- | --- |
+| **Nothing selected** | No `printer` in the URL and more than one printer visible | One line: `choose a printer to see it live`. |
+| **Printing** | The selected printer's running job is reported by the host | Band B: `Now printing`, the printer's state word, a progress bar with `42 %`, `3h 12m left`, and `job 8891`. Band C: the thumbnail at 240 px wide, the file's display name and folder path, one line of the slicer values that exist, then the four groups of §4.4 stacked in a single column, the slicer configuration of §4.5 in whichever of its four states applies, and the print history of §4.6 under its own heading — newest first, every row, no cap. |
+| **Not printing** | The host reports no running job | Band B only: name, model and firmware line, the printer's own state word, its connection, and `last job finished 3 hours ago` (or `no jobs recorded`). No file group, no placeholder file, no empty metadata block (FR-103). |
+| **Not answering** | The device record's `connected` is false, or the last read failed | Name, the last state the host reported with its age, `the printer is not answering`, and the index line from §3.2. Nothing about a file (FR-104). |
+| **Stick out** | `device.storages.changed` reported the mount gone | Name, the printer's state word, `the USB stick is out, so its files cannot be read`, and the last index line. Nothing about a file (FR-104, FR-93). |
+
+- A refresh replaces bands B and C in place. Their height may change; the right pane and the paging
+  band must not move because of it.
+- The live thumbnail is fetched from the module's own `/thumbnail` route (FR-91) at 240 px wide, and
+  every placeholder rule of §4.2 applies unchanged.
+- The print history in band C is the grid of §4.6 with the same five columns, newest first and
+  uncapped; at the pane's width its columns truncate rather than introducing a scrollbar of its own.
+- A running job whose file is not in the index: band B names the job's own file, and band C says
+  `this file is not on the stick any more` and draws no groups (FR-102).
+- The pane never claims a state the host did not report: if the host answers no running job, the pane
+  shows its not-printing state even when a print was sent seconds ago (FR-106).
+
+### 3.4 Band 1 — the right pane's top row
 
 **Search input** (left, 320–420 px wide, grows to fill spare width up to 420):
 
@@ -83,22 +165,42 @@ are the whole surface.
 - `Enter` applies immediately. `Escape` clears the field.
 - Matching is case-insensitive; `*` and `?` are wildcards (FR-10, FR-11).
 
+**Printer filter** (only when the caller can see more than one printer): a multi-select sitting
+between the search input and the count line, at rest reading `all printers`, whose popup lists `all
+printers` and one entry per visible printer with that printer's file count. It narrows which files the
+grid shows and is written into the URL as `printer_filter` (FR-99). With one visible printer the
+control is not drawn at all.
+
+The filter and the left pane's printer list are two different things and neither moves the other: the
+list chooses the printer you **watch** (the live pane), the filter chooses whose files you **search**
+(the grid). A row's own printer is always the one a print is started on (FR-55).
+
 **Count line** (right, one line, right-aligned, never wraps):
 
 | Situation | Text |
 | --- | --- |
-| No query, no filters | `1,248 files` |
-| Query and/or filters active, index complete | `37 of 1,248 files` |
-| Index building | `812 files so far · indexing 214 of 341 folders` |
-| Index complete, last build older than an hour | `1,248 files · index updated 3 hours ago` |
-| Index complete, built within the hour | `1,248 files · index built 2 minutes ago` |
-| Printer not answering, showing the last index | `1,248 files · last read 2 hours ago · the printer is not answering` |
+| No query, no filters, one printer | `1,248 files` |
+| No query, no filters, more than one printer | `2,411 files · 2 printers` |
+| Query and/or filters active | `37 of 1,248 files`, or `37 of 2,411 files · 2 printers` with a fleet |
+| Index building, first pass | `812 files so far · indexing` |
+| Index complete, last read older than an hour | `1,248 files · read 3 hours ago` |
+| Index complete, read within the hour | `1,248 files · read 2 minutes ago` |
+| A printer is not answering, showing its last index | `1,248 files · last read 2 hours ago · the printer is not answering` |
+| A printer's stick is out | `1,248 files · last read 2 hours ago · the USB stick is out` |
+| A visible printer's grant is missing | `1,248 files · the module cannot read one printer's folders yet` |
 | No printer the caller can see | `no printer available` |
+| No printer enabled for this extension | `no printer enabled for this extension` |
+| The first build failed with nothing indexed | `nothing indexed yet · the first read failed` |
 
-The number is the count of files matching the current query and filters, over the whole index, not
-the page (FR-21, FR-69). The line is plain text; it is not a link.
+When the index holds history rows that matched no file, one fixed second line sits under the count
+line, in the same weight: `3 recorded prints have no file on the stick` (FR-21). It is the only place
+that number is shown and it is not a control.
 
-### 3.3 Bands 2 and 3 — headers, sort controls, filter controls
+The number is the count of files matching the current query, filters and printer filter, over the
+whole index of every enabled printer the caller can see — not the page (FR-21, FR-69). The line is
+plain text; it is not a link.
+
+### 3.5 Bands 2 and 3 — headers, sort controls, filter controls
 
 Each column header carries its own name and, for every column except **icon** and **actions**, a sort
 control (FR-22). Directly under each header sits that column's filter control, where the column is
@@ -123,18 +225,20 @@ Behaviour of the filter controls:
   several are; its popup lists the values as checkboxes with a `Clear` action.
 - Choosing a value applies it immediately and returns the grid to page 1 (FR-26). There is no Apply
   button.
-- Every active filter is written into the URL (`material=a,b&modified=30d&last=printed&duration=2-6h&count=2plus`),
-  so a reload restores it.
+- Every active filter is written into the URL
+  (`material=PLA,PETG&modified=30d&last=printed&duration=120to360&count=2plus`), so a reload restores
+  it. The values are exactly the vocabulary of §3.11; no second spelling of any value exists.
 - Filters combine with AND. Each returns to `Any` on its own.
 
-### 3.4 The columns, in order
+### 3.6 The columns, in order
 
-Exactly eight, in this order, with these widths at a 1,248 px viewport (FR-31, FR-40).
+Exactly eight, in this order, with these widths at a 1,480 px viewport (FR-31, FR-40). The grid is the
+right pane, so its available width is the viewport minus the 300–360 px the left pane takes.
 
 | # | Column | Width | Alignment | Cell content |
 | --- | --- | --- | --- | --- |
 | 1 | icon | 64 px | centre | The thumbnail fitted into a 48×32 box with its aspect ratio preserved, or a neutral placeholder glyph in the same box. Never larger, never stretched. |
-| 2 | filename | remainder, minimum 260 px | left | Line 1: the display name, single line, middle-truncated. Line 2: the folder path in a lighter weight, single line, middle-truncated. Both carry the full text in the title attribute. |
+| 2 | filename | remainder, minimum 260 px | left | Line 1: the display name, single line, middle-truncated. Line 2: the folder path — the mount root as `/` and any other folder as `/rich/fence` (data model §2) — prefixed with the printer's name when more than one printer is visible (`fence` — `/rich/fence`, FR-99) — in a lighter weight, single line, middle-truncated. Both carry the full text in the title attribute. |
 | 3 | material | 110 px | left | The material, or an em dash. |
 | 4 | modified | 120 px | left | `YYYY-MM-DD`, title carries `YYYY-MM-DD HH:MM` in the reader's zone. |
 | 5 | last printed | 140 px | left | A relative time with the absolute in the title, or the word `never`. |
@@ -142,10 +246,11 @@ Exactly eight, in this order, with these widths at a 1,248 px viewport (FR-31, F
 | 7 | count | 80 px | right | An integer, `0` when never printed. |
 | 8 | actions | 190 px | right | Exactly two controls: **Start Print** (button) and **View Details** (link). |
 
-Row height is fixed at 56 px so the paging control does not move as rows change. Below 1,100 px the
-grid scrolls horizontally; cells never wrap and rows never grow to two lines of their own.
+Row height is fixed at 56 px so the paging control does not move as rows change. Below 1,100 px of
+grid width the grid scrolls horizontally; cells never wrap and rows never grow to two lines of their
+own.
 
-### 3.5 Sort controls and sort keys
+### 3.7 Sort controls and sort keys
 
 The sort control is the header cell itself, a button carrying the column name and a direction marker:
 
@@ -157,21 +262,21 @@ The sort control is the header cell itself, a button carrying the column name an
 
 - One sort key at a time (FR-23). Activating a header that is not the key sorts that column ascending.
   Activating the current key toggles ascending to descending and back.
-- **Default sort:** filename ascending, case-insensitive on the display name, ties broken by folder
-  path and then by path (FR-24). The default is not written into the URL, so a bare URL always means
-  the default.
+- **Default sort:** filename ascending, case-insensitive on the display name, ties broken by printer
+  name, then folder path, then path (FR-24). The default is not written into the URL, so a bare URL
+  always means the default.
 - Sort is applied to the filtered set before paging, and changing it returns to page 1 (FR-26).
 
 | Column | Sort key | Files with no value |
 | --- | --- | --- |
-| filename | `display_name`, case-folded, then `folder`, then `path` | never absent |
+| filename | `display_name`, case-folded, then printer name, then `folder`, then `path` | never absent |
 | material | `material`, case-folded, alphabetical | sort last in both directions |
 | modified | `modified` as an instant | never absent |
 | last printed | `last_printed_at` as an instant | `never` sorts last in both directions |
 | duration | `estimated_seconds`, falling back to `last_duration_seconds` | sort last in both directions |
 | count | `times_printed` | never absent (`0` is a value) |
 
-### 3.6 Band 6 — paging
+### 3.8 Band 6 — paging
 
 - 25 rows per page, fixed (FR-27).
 - The control sits at the bottom right of the grid, below the last row, and holds, left to right:
@@ -186,37 +291,41 @@ The sort control is the header cell itself, a button carrying the column name an
   navigation returns to it (FR-30).
 - When the whole set fits on one page, the paging band is not drawn at all.
 
-### 3.7 The actions column
+### 3.9 The actions column
 
 Exactly two controls per row, and nothing else in the row is interactive except **View Details**
 (FR-41):
 
 | Control | Form | Behaviour |
 | --- | --- | --- |
-| **Start Print** | Button, primary weight | Opens the confirmation of §4.7 for that row's file. Sends nothing until confirmed. Shown disabled, with the reason in its title and a plain line beside it, when the caller may not operate the printer, the grant is missing, or the printer is not connected (FR-44, OQ-6). |
-| **View Details** | Link | Navigates to `/details?path=<that file's path>`. Keyboard reachable, opens in the same tab on a plain click, and can be opened in a new tab from the keyboard or a middle click (FR-42). |
+| **Start Print** | Button, primary weight | Opens the confirmation of §4.7 for that row's file and that row's printer. Sends nothing until confirmed. Shown disabled, with the reason in its title and a plain line beside it, in each of the five cases of FR-44: the caller may not operate that printer (`this account may not start prints`), the grant is missing (`the module has no operator grant on this printer`), the printer is not connected (`the printer is not answering`), a job is running or the printer's own guard refuses a start (`the printer reports PRINTING`), or the file is not a print job (`this file is not a print job`). |
+| **View Details** | Link | Navigates to `#/details?path=<that file's path>`. Keyboard reachable, opens in the same tab on a plain click, and can be opened in a new tab from the keyboard or a middle click (FR-42). |
 
 The row itself is not clickable. There is no overflow menu, no context menu, no selection checkbox
 and no other action hidden behind a control (FR-45).
 
-### 3.8 States
+### 3.10 States of the grid
 
-Every state below is a full-area state of the grid region; the top row keeps its search input, disabled
-where the state makes searching meaningless.
+Every state below is a full-area state of the right pane; the top row keeps its search input, disabled
+where the state makes searching meaningless. The left pane keeps its list in every one of them, because
+the list is how the operator reaches a printer that is in trouble.
 
 | State | When | What is drawn |
 | --- | --- | --- |
 | **Loading (first)** | The first page request has not answered | 25 placeholder rows at the fixed row height, the count line reading `…`. No spinner over the grid, so nothing jumps when the data arrives. |
-| **Building, nothing indexed yet** | The index is on its first pass and has no completed folder | A centred block: `Indexing the printer's files` followed by `214 of 341 folders read, 812 files so far` and a progress bar. Search disabled with the reason "the index is still being built". |
-| **Building, partly indexed** | The index has rows and is still on its first pass | The grid, drawn from what is indexed, with the count line in its building form (§3.2) and a one-line note above the grid: `Still indexing — some folders are not listed yet.` (FR-66) |
-| **Empty storage** | The index completed and the printer has no files | `This printer's storage has no files.` and `Files copied to the stick appear here after the next refresh.` |
+| **Building, nothing indexed yet** | The index is on its first pass and has no completed folder | A centred block: `Indexing the printer's files`, then `812 files so far · 214 folders read` — files found and folders read, never a fraction of a total the module cannot know yet (FR-65) — and an indeterminate progress bar. Search disabled with the reason "the index is still being built". |
+| **Building, partly indexed** | The index has rows and is still on its first pass | The grid, drawn from what is indexed, with the count line in its building form (§3.4) and a one-line note above the grid: `Still indexing — some folders are not listed yet.` (FR-66) |
+| **Empty storage** | The index completed and the printers have no files | `These printers' storage has no files.` and `Files copied to the stick appear here after the next refresh.` |
 | **No match** | A query or a filter matches nothing | `No file matches these filters.` when filters caused it, `No file matches “<query>”.` when the query did, and one control: **Clear search and filters**, which empties the query and every filter and returns to page 1 (FR-14). |
-| **Grant missing** | The printer is visible but the module may not read its folders | `The module cannot read this printer's folders yet.` then `An administrator must grant this module the operator role on the printer.` and a code block holding the paste-ready request (FR-74), with a copy control. The search input stays enabled; the grid is not drawn. |
-| **No printer visible** | The caller cannot see the configured printer | `This module has no printer you can see.` No printer name, no device id, no hint that one exists — this is the same answer as for a printer that does not exist (FR-68). |
-| **Printer not answering** | The last read failed | The grid from the last completed index, the count line naming the age of the last read (§3.2), and a one-line note: `The printer is not answering. Showing the files from the last read.` No retry control in the UI: the module retries on its own schedule (FR-64). |
+| **Grant missing** | A visible printer is readable by nobody yet — the module may not read its folders | `The module cannot read this printer's folders yet.` then `An administrator must grant this module the operator role on the printer.` and a code block holding the paste-ready request (FR-74), with a copy control, one block per printer whose grant is missing. The search input stays enabled; the grid is drawn from whatever other printers hold, or is not drawn when they hold nothing. |
+| **No printer visible** | The caller can see no printer | `This module has no printer you can see.` No printer name, no device id, no hint that one exists — this is the same answer as for a printer that does not exist (FR-68). |
+| **No printer enabled** | The caller sees printers but the extension is switched off for all of them | `No printer is enabled for this extension.` and `Turn one on in the list to start indexing it.` (FR-108). The list still shows every printer with its switch. |
+| **Stick out** | `device.storages.changed` reported the mount gone | The grid from the last completed index, the count line naming the age of the last read (§3.4), and a one-line note: `The USB stick is out, so its files cannot be read. Showing the files from the last read.` No row is removed while it is out (FR-93). |
+| **Printer not answering** | The last read failed | The grid from the last completed index, the count line naming the age of the last read (§3.4), and a one-line note: `The printer is not answering. Showing the files from the last read.` No retry control in the UI: the module retries on its own schedule (FR-64). |
+| **First build failed, nothing indexed** | The first pass ended with no completed folder at all | `The printer's files could not be read.` and `The reason is in the module's log.` with the last-attempt time, and no empty grid pretending the storage is empty. The list row says `the printer is not answering`. |
 | **Load error** | The page's request failed for any other reason | `The list could not be loaded.` and **Try again**, which repeats the request. The plain reason is in the module's log, not on screen. |
 
-### 3.9 URL state and navigation
+### 3.11 URL state and navigation
 
 | Parameter | Meaning | Example |
 | --- | --- | --- |
@@ -226,13 +335,18 @@ where the state makes searching meaningless.
 | `last` | `never`, `printed`, `7d`, `30d`, `12m` | `last=printed` |
 | `duration` | `none`, `lt30`, `30to120`, `120to360`, `gt360` | `duration=120to360` |
 | `count` | `never`, `once`, `2plus` | `count=2plus` |
-| `sort` | a column key: `name`, `material`, `modified`, `last`, `duration`, `count` | `sort=last` |
+| `printer` | the left pane's selected printer, by device id | `printer=8f31c2` |
+| `printer_filter` | the grid's printer narrowing: `all`, or one device id | `printer_filter=8f31c2` |
+| `sort` | a column key: `filename`, `material`, `modified`, `last`, `duration`, `count` | `sort=last` |
 | `dir` | `asc` or `desc` | `dir=desc` |
 | `page` | a page number, 1-based | `page=3` |
 
-Absent parameters mean their defaults, so `/` is the default view. Browser back and forward move
-between states of this screen; returning from the details page restores the query, filters, sort and
-page exactly (FR-50).
+Absent parameters mean their defaults, so `#/` is the default view; a missing `printer_filter` means
+`all`, and a missing `printer` means nothing is selected (or the only visible printer is, FR-101). A
+`printer` or `printer_filter` value the caller cannot see is treated as absent — the list does not mark
+it and the live pane draws its no-printer state — so a hand-edited URL cannot confirm that a hidden
+printer exists (FR-68, FR-107). Browser back and forward move between states of this screen; returning
+from the details page restores the query, filters, sort, page and selected printer exactly (FR-50).
 
 ## 4. Screen 2 — File details
 
@@ -243,7 +357,7 @@ page exactly (FR-50).
 │  ‹ Back to files                                                                      │  1
 ├──────────────────────────────────────────────────────────────────────────────────────┤
 │  ┌──────────────────────┐   skull-bowl_0.4n_0.2mm_PLA_MK4IS_8h44m.gcode             │  2
-│  │                      │   /RICH/SKULL                                                │
+│  │                      │   /rich/skull                                                │
 │  │      thumbnail       │   PLA · 0.4 mm nozzle · 0.2 mm layers · MK4IS · 8h 44m      │
 │  │      320 × 177       │                                                              │
 │  │                      │   [ Start Print ]                                            │
@@ -284,8 +398,10 @@ page exactly (FR-50).
 - `has_thumbnail: absent` → a placeholder box of the same 320 px width and 177 px height, centred
   text `no preview`, caption `This file has no preview`. A firmware file is the common case.
 - `has_thumbnail: unknown` → the placeholder box until the answer arrives; the box never changes size.
-- The image is fetched from the host's device thumbnail route as the signed-in person; the module
-  never proxies it and never stores it (data model §6).
+- The image is fetched from the module's own `/thumbnail?path=` route, which checks that the caller may
+  view that printer and then fetches the image from the host as the module itself — so a viewer who
+  cannot operate the printer still sees the preview (FR-91). The module relays it and stores nothing;
+  no image bytes are kept (data model §6).
 
 ### 4.3 The four groups
 
@@ -306,7 +422,9 @@ its title, never a blank (FR-49).
 | Label | Field | Format |
 | --- | --- | --- |
 | Display name | `display_name` | as stored, selectable, wrapped if long |
-| Folder | `folder` | as stored; a file at the storage root reads `/` |
+| Printer | `printer_name` | the printer's name, from the record — the file's own printer, never a selector: a file exists on exactly one printer |
+| Folder | `folder` | rendered, not as stored: the mount root reads `/` and every other folder `/rich/fence`. The mount segment (`usb`) is never shown, and no uppercase 8.3 form is ever drawn |
+| Path | `path` | as stored, monospace, selectable — `usb/rich/fence`. It is the record's identity, and the one value that reconciles the two path forms a reader will see |
 | Short name (8.3) | `short_name` | as stored, in a monospace face |
 | Size | `size_bytes` | `1.4 GiB` / `742 KiB`; the exact byte count in the title |
 | Modified on the stick | `modified` | `YYYY-MM-DD HH:MM` in the reader's zone |
@@ -329,7 +447,7 @@ its title, never a blank (FR-49).
 
 | Label | Field | Format |
 | --- | --- | --- |
-| Times printed | `times_printed` | `4`, or `0` with the note `never printed on this printer` |
+| Times printed | `times_printed` | `4`, or `0` with the note `never printed on this printer`. A job printing now does not increment it: while one runs, the value carries `printing now` beside it and moves when the job settles (FR-38, data model §5) |
 | Last printed | `last_printed_at` | `2026-11-02 19:41 · 3 days ago` |
 | Last outcome | `last_outcome` | `finished`, `failed`, `cancelled`, or `unknown` with the note `the printer did not record how it ended`. `unknown` never reads as a failure. |
 | Last duration | `last_duration_seconds` | `8h 41m`, or `not recorded` when the record has no duration |
@@ -386,16 +504,19 @@ Rules for the cells:
   a claim (FR-81).
 - No value is interpreted for the reader. There is no derived "supports: yes/no" on this page: the
   block is the slicer's record and the sections let it be read.
-- All sections except **Everything else** are expanded on first view. The open state is not stored.
+- All sections, **including Everything else**, are collapsed on first view. Several hundred keys
+  expanded would push the print history — which stays at the bottom of the page — an unreasonable
+  distance down, and each heading carries its own key count, so folding hides nothing that the
+  count does not announce. The open state is not stored.
 
 **The four states, never an empty section.**
 
 | `config_state` | What is drawn |
 | --- | --- |
 | `full` | The sections above, with the count and the read time. |
-| `head` | The keys the block carried, and one line: `This file's metadata block carries 9 settings. Slicer settings such as supports and brim are written into a plain gcode file's configuration block, not this one.` |
-| `none` | No sections. One paragraph: `The settings inside this file have not been read. They sit at the end of the file, and PrusaLink cannot read part of a file, so reading them means downloading all of it — about 49 MB at this printer's speed, roughly 6 minutes.` Then: `The module reads them in the background when the deep read is switched on.` (FR-87) |
-| `failed` | `The settings inside this file could not be read. The reason is in the module's log.` Then the same cost line, so a retry is visibly possible. |
+| `head` | The keys the block carried, and one line: `This file's metadata block carries <config_keys> settings. Slicer settings such as supports and brim are written into a plain gcode file's configuration block, not this one.` The number is the record's own key count, never a fixed one. |
+| `none` | No sections. One paragraph: `The settings inside this file have not been read. They sit at the end of the file, and PrusaLink cannot read part of a file, so reading them means downloading all of it — <size> at this printer's measured speed, about <time>.` Both values are computed from the file's own `size_bytes` and the measured 128 KB/s: 691 MiB is `about 90 minutes`, a 320 KiB file is `about 3 seconds` (FR-87). Then: `The module reads them in the background when the deep read is switched on.` When the file is larger than a whole day's budget, that last sentence is replaced by `This file is larger than the deep read's whole daily budget, so it is not read unless the budget is raised.` (FR-83) |
+| `failed` | `The settings inside this file could not be read. The reason is in the module's log.` Then the same computed cost line, so a retry is visibly possible. |
 
 ### 4.6 The print history grid
 
@@ -413,13 +534,13 @@ Rules for the cells:
 | 4 | Outcome | the word: `finished`, `failed`, `cancelled`, `unknown`. `unknown` is never styled as an error. |
 | 5 | Job | the job id, monospace, selectable |
 
-- The grid shows every record for the file up to 50 rows. Above that it shows the newest 50 and the
-  count line reads `showing the newest 50 of 87` — the older rows are not reachable from this page,
-  and the line says so rather than implying the list is complete.
+- The grid shows every record the index holds for the file — no cap, no "showing the newest 50"
+  line. The measured maximum is a handful of rows per file, and the count line already states the
+  total, so a second count line and an unreachable tail would add nothing but a promise (FR-51).
 - No history: the grid and its column headers are not drawn at all; in their place, one line: `No
   prints of this file are recorded on this printer.` (FR-52)
-- History rows that could not be matched to any file are counted on the *Files* screen's count line
-  only when the operator asks for them; a single file's page never shows another file's rows.
+- A file's page never shows another file's rows. History rows that matched no file are counted once,
+  on the Explorer's count area, as the fixed line of FR-21 — never here.
 
 ### 4.7 The Start Print confirmation
 
@@ -443,9 +564,12 @@ immediately, using the material loaded in it.              omitted when no estim
 - Nothing is sent before **Start print** is activated (FR-54). **Cancel** closes the dialog and sends
   nothing.
 - The printer's name in line 2 is the name the instance holds for that device, never an address.
-- When the printer's state is not idle, the confirming button is disabled and line 3 is replaced by:
-  `The printer reports <state word>. A print cannot be started until the printer is idle.`
-  (FR-56) The dialog states the printer's own word, not a paraphrase.
+- Whether a start is possible is decided by the printer's own guard, never by a word the module
+  interprets. When that guard refuses the printer's current state, the confirming button is disabled
+  and line 3 is replaced by: `The printer reports <state word>. A print cannot be started until it
+  reports a state it can start from.` (FR-56) The dialog states the printer's own word, not a
+  paraphrase. `FINISHED` — the reference printer's measured resting state — is accepted and starts
+  normally; the dialog never waits for a word such as "idle", because this printer does not report one.
 
 ### 4.8 While a print starts, and after it is sent
 
@@ -454,8 +578,10 @@ immediately, using the material loaded in it.              omitted when no estim
 1. The dialog stays open. Both buttons become disabled, and the confirming button's label changes to
    `Sending…` (FR-57). The dialog cannot be dismissed while the request is in flight; `Escape` and a
    click outside do nothing during those seconds.
-2. The module re-reads the printer's job state, then sends one print command. One confirmation sends
-   at most one command.
+2. The module re-reads the printer's state word and its own start-print guard, then sends one print
+   command. One confirmation sends at most one command; the re-read happens at the send, not when the
+   dialog opened, so a print begun from the printer's own panel in the meantime is seen and refused
+   (FR-56).
 3. The module reads the printer's state back.
 
 **What the dialog then says.** One of these, with a single **Close** button:
@@ -465,6 +591,7 @@ immediately, using the material loaded in it.              omitted when no estim
 | Command accepted, printer reports a job | `Sent. The printer now reports PRINTING.` — quoting the printer's own state word, and only when the read-back says so (FR-58) |
 | Command accepted, state not readable | `Sent. The printer did not report its state, so this page cannot confirm the print started.` |
 | Printer refused | `Not sent. The printer did not accept the command.` |
+| The file is gone | `Not sent. That file is no longer on the stick, so there is nothing to print.` — after a re-stat of the path (FR-98), never a "the printer refused" message for a stale index |
 | The caller may not operate | `Not sent. This account may not start prints on this printer.` |
 | Grant missing | `Not sent. The module has no operator grant on this printer yet.` |
 | Printer unreachable | `Not sent. The printer is not answering.` |
@@ -472,14 +599,21 @@ immediately, using the material loaded in it.              omitted when no estim
 The technical detail behind any of those lines goes to the module's log, never onto the screen
 (§2). No line ever claims the print started on the strength of the module's own request.
 
+A refusal ends that confirmation: there is no automatic retry. The person may open a new one, which
+re-reads the printer before it sends again (FR-57).
+
 **After the dialog closes.**
 
 - The details page's identity block gains one status line under the heading: `The printer reports
-  PRINTING as of 19:52.` It is read from the printer at the moment it is shown and it is not stored in
-  the index.
-- The Files screen is unchanged by starting a print. **Last printed** and **Count** move only when the
-  job settles and the history refresh reaches the index, because until then there is nothing truthful
-  to show (data model §5).
+  PRINTING as of 19:52.` It is a **second call**, `GET /printer-state?path=<path>` — one device read per
+  details view, answered at the moment the line is shown and never stored in the index (FR-92). When
+  that call fails the line reads `The printer did not answer, so its state is unknown.`
+- The Explorer's right pane is unchanged by starting a print. **Last printed** and **Count** move when
+  the job settles — the module refreshes the history snapshot on `device.job.settled` (FR-64), so the
+  change appears within a refresh rather than at the next daily sweep.
+- The Explorer's left pane moves at once: its selection switches to the printer the command went to,
+  and within one 2.5 s refresh it shows the file the host reports as printing (FR-106). Until the host
+  reports a job, the pane says the print was sent and the printer has not reported it yet.
 
 ## 5. What the extension never offers
 
@@ -495,32 +629,52 @@ Concretely:
 | --- | --- |
 | Download, save, export, open in a new app | row actions, details page, a file link |
 | Delete, rename, move, copy | row actions, details page, a bulk bar |
-| Upload, new folder, drag-and-drop | the Files screen's top row |
+| Upload, new folder, drag-and-drop | the Explorer's right pane, top row |
 | Any other printer command — pause, stop, resume, tune, set temperature, send G-code | details page, the print confirmation |
 | A link out to PrusaLink, the host's device page or any external site | both screens |
 
-The only state-changing operation in the whole module is one print start, and it is the route in §6
-that the confirmation calls.
+The only state-changing operations in the whole module are one print start and a printer's enabled
+switch (FR-108). Both are routes in §6, both are checked against the caller, and neither writes to a
+printer: the print start tells the printer to print, and the switch tells the module what to index.
 
 ## 6. What the UI calls
 
 Each control maps to exactly one route of the module. No control calls an address the module does not
-own, and no route exists only because the UI does not draw it (FR-71).
+own, and no route exists only because the UI does not draw it (FR-71). These nine paths are exactly the
+module's registrations (MR-13); the screens themselves are hash routes of the bundle (§1).
 
 | UI element | Route | Method |
 | --- | --- | --- |
-| Files screen: query, filters, sort, page | `/files` | GET |
-| Files screen: the row thumbnails | the host's device thumbnail route, called as the signed-in person | GET |
+| Explorer left pane: the printer list, each row's state and index line | `/printers` | GET |
+| Explorer left pane: a row's enabled switch | `/printers` with the printer id and its new flag | POST |
+| Explorer left pane: the live view, on selection and every 2.5 s | `/live?printer=<id>` | GET |
+| Explorer right pane: query, filters, printer filter, sort, page | `/files` | GET |
+| Row thumbnails, and the live pane's preview | `/thumbnail?path=<path>` | GET |
+| Count line's index state, unmatched-history line and the counters | `/status` | GET |
 | File details: all fields and the history | `/file?path=<path>` | GET |
-| Details block: the printer's state word | `/file?path=<path>` (same answer) | GET |
+| File details: the live state line | `/printer-state?path=<path>` | GET |
 | Start Print: the confirmation's send | `/print` with the file's path | POST |
-| No control | `/openapi.json` | — (the host serves the fragment for client generators) |
+| No screen control | `/reindex` — the operator's rebuild trigger, refused without the operate class | POST |
+| No screen control | `/openapi.json` — the host serves the fragment for client generators | — |
 
-## 7. Open items carried from the requirements
+## 7. The decisions this document is built to
 
-These change the layout when they are decided, so they are listed here rather than left implicit:
-OQ-1 (the search box's scope), OQ-6 (a disabled action versus a hidden one — this document draws it
-disabled, with its reason), OQ-7 (the first-run state when the grant is missing), OQ-8 (the grouping of
-the slicer configuration — this document draws every key, in the sections of §4.5, with the remainder
-collapsed) and OQ-9 (which files the deep read takes first). Everything else in this document is
-settled and can be built.
+Nothing here is open. Each line is a ruling that shapes a layout, recorded in full in
+`docs/decisions.md`:
+
+- **The fleet, not one printer** (OQ-2, overruled): every printer the caller can see is listed and
+  indexed, one index each; more than one visible adds the printer filter (§3.4) and the second-line
+  prefix (§3.6); one printer adds neither. The left pane and its live view are the operator's addition
+  (FR-100 to FR-107).
+- **The enabled set** (FR-108): every printer is enabled by default, each row carries a switch, and a
+  switched-off printer shows why and contributes nothing.
+- **Two enrichment switches** (OQ-4, split): the head read is on whenever the address and credentials
+  are set; the whole-file read is off until the operator enables it, and the details page states its
+  cost in the file's own numbers (§4.5).
+- **Disabled, not hidden** (OQ-6): five reasons, always beside the control (§3.9).
+- **The first run without the grant** (OQ-7): the grid says so, names the printer and hands over the
+  request (§3.10); the manifest says it too, in one sentence.
+- **Every key, folded** (OQ-8): all groups collapsed on first view, with the print history still at the
+  bottom of the page (§4.5, §4.6).
+- **The deep read's order and its ceiling** (OQ-9): history first, then modified descending, and a file
+  larger than a whole day's budget is skipped and says so on its own page (§4.5).

@@ -4,10 +4,11 @@ This document states every field the extension holds, where it comes from, and h
 field that is not in this document does not exist; a screen that shows a value must name the field
 here, and a field here that no screen shows must be listed in §13 as deliberately unshown.
 
-The model has four parts: a **file record** per file on the printer's storage, a **history record**
-per print job, a **folder record** per folder read at least once, and a **raw metadata document** per
-file version whose content has been read. The index document in §11 holds the first three; the raw
-documents sit beside it on disk and are loaded one at a time.
+The model has five parts: a **file record** per file on a printer's storage, a **history record** per
+print job, a **folder record** per folder read at least once, a **raw metadata document** per file
+version whose content has been read, and one **index document per enabled printer** (§11) holding the
+first three. The enabled printers themselves, and the two name lists of §3, are small data files beside
+them. The live printer state the left pane shows is held in memory and stored nowhere (§11.1).
 
 The operator's standing requirement is **data greed**: as much metadata as can be extracted from
 Connect, from PrusaLink, and from inside the file itself — layer height, filament swaps and tool
@@ -21,9 +22,10 @@ raw and shown in full. §7 is that part of the model, and §8 is what it costs.
 | 1 | Connect device file listing | Which files exist, in which folder, with what size, modified time and read-only flag; the 8.3 short name and the display name. | Any slicer metadata. No content. |
 | 2 | The file's display name | Material, nozzle diameter, layer height, printer model, estimated duration — when the name follows the slicer's convention. | Nothing for firmware files, hand-renamed files, or names that do not follow it. |
 | 3 | Server job history | Every recorded job: when it started, when it ended, how it ended, and the path the printer used. | Material, filament, or any file metadata. Nothing for a job whose file has been deleted or renamed. |
-| 4 | Connect device thumbnail route | Whether a preview exists, answered as 200 or 404. | Nothing else unless the image is fetched. |
-| 5 | PrusaLink head read (`.bgcode`) | Every key in the file's text metadata block. | Nothing for a plain `.gcode` file. |
+| 4 | Connect device thumbnail route | The preview the printer renders from the file, as a PNG or a 404. Relayed by the module's own `/thumbnail` route, which is what decides what a viewer sees (§6). | Nothing else: it is the printer's rendering, not the file's content. |
+| 5 | PrusaLink head read (`.bgcode`, on by default when configured) | Every key in the file's text metadata block. | Nothing for a plain `.gcode` file. |
 | 6 | PrusaLink full read (`.gcode`, operator-enabled) | Every `; key = value` comment, the whole `prusaslicer_config` block, and a tool-change count. | Nothing from a `.bgcode` file, and nothing at a price below the whole transfer. |
+| 7 | The host's device record and job rows | The printer's own state word, its `connected` flag, its model and firmware, and the running job's progress and times — the live values of §11.1. | Nothing about a file's contents, and nothing that stays true for long. |
 
 **Precedence.** A value known from a higher source is never replaced by a lower one. The listing wins
 for size, date and names; the name wins over PrusaLink for material, nozzle, layer height, model and
@@ -32,12 +34,14 @@ estimated duration; PrusaLink fills only blanks and its disagreements are kept u
 
 ## 2. The file record
 
-One record per file path. Folders are recorded separately (§10) and are never results.
+One record per printer and file path. Folders are recorded separately (§10) and are never results.
 
 | Field | Type | Source | Derivation |
 | --- | --- | --- | --- |
-| `path` | string | listing `path` | Verbatim. Part of the identity (§9). |
-| `folder` | string | listing `path` | The parent of `path`, verbatim, leading slash preserved. Empty for a file at the storage root. |
+| `printer_id` | string | index | The device id of the printer this record belongs to. Part of the identity (§9). |
+| `printer_name` | string | host device record, at read time | The instance's name for that printer, refreshed on each completed sweep. Display only; a rename never changes a record's identity. |
+| `path` | string | listing `path` | Verbatim and **without a leading slash** — `usb/rich/fence/FENCEP~1.GCO`. Part of the identity (§9). |
+| `folder` | string | listing `path` | The listing `path` with its last segment removed, mount segment kept, and **no leading slash** (`usb/rich/fence`). A file at the storage root has folder `usb` — the mount — never an empty string, and never a leading `/`. |
 | `short_name` | string | listing `name` | Verbatim 8.3 name, e.g. `SKULL-~1.GCO`. Display only; never used to derive the extension. |
 | `display_name` | string | listing `display_name` | Verbatim, e.g. `skull-bowl_0.4n_0.2mm_PLA_MK4IS_8h44m.gcode`. |
 | `size_bytes` | integer | listing `size` | Verbatim. Part of the identity. |
@@ -56,8 +60,8 @@ One record per file path. Folders are recorded separately (§10) and are never r
 | `tools_used` | integer array | deep read | The distinct tool numbers seen. Null unless a deep read ran. |
 | `raw_doc` | string or null | derived | The relative name of the raw metadata document (§7.4), or null when none exists. |
 | `sha256` | string or null | full read | The whole-file SHA-256, present only when a full download already happened for that file during the deep pass and was hashed as it was read (§7.6). Null otherwise, and never fetched just to be hashed. |
-| `has_thumbnail` | enum `unknown` / `present` / `absent` | thumbnail route | `unknown` until asked once; then `present` on 200 or `absent` on 404 `core.storage/NO_THUMBNAIL`. Never probed during indexing (§6). |
-| `times_printed` | integer | history | Count of distinct job ids joined to this file after dedupe (§4.1, §5). |
+| `has_thumbnail` | enum `unknown` / `present` / `absent` | thumbnail route, details page only | A **cached hint**, learned the first time the details page asks that printer for the image; `unknown` until then. Never probed during indexing and never probed to fill a grid page (§6). |
+| `times_printed` | integer | history | Count of distinct **terminal** job ids joined to this file after dedupe (§4.1, §5). A job that is printing now is not counted. |
 | `last_printed_at` | timestamp or null | history | `started` of the newest joined job. |
 | `last_outcome` | enum or null | history | `outcome` of the newest joined job: `finished`, `failed`, `cancelled`, `unknown`. |
 | `last_duration_seconds` | integer or null | history | `ended − started` of the newest joined job that carries a duration; null when none does. |
@@ -83,16 +87,30 @@ Parsing rules, all applied to `display_name` only:
 - The extension is stripped first. The remaining stem is split on `_`.
 - A token matching `^[0-9.]+n$` is the nozzle diameter in mm.
 - A token matching `^[0-9.]+mm$` is the layer height in mm.
-- A token in the known material set (PLA, PETG, ASA, ABS, TPU, PC, PVB, HIPS, PVA, and compound forms
-  such as `PLA+`) is the material. Matching is case-insensitive; the stored value is the token as
-  written.
-- A token matching a known printer-model family (`MK3`, `MK3S`, `MK4`, `MK4S`, `MINI`, `COREONE`, and
-  the `IS`/`IS+` input-shaper suffix) is the printer model.
-- A token matching `^[0-9]+h[0-9]+m$`, `^[0-9]+h$`, `^[0-9]+m$` or `^[0-9]+s$` is the estimated
-  duration in seconds.
-- The last token before the extension is the duration by convention; a name whose last token is not a
-  duration yields no estimate rather than a guess.
-- Every field not found is null. Nothing is inferred from the file size or the print history.
+- A token matching `^([0-9]+d)?([0-9]+h)?([0-9]+m)?([0-9]+s)?$` with **at least one component** is a
+  **duration-shaped token**, and its value is the estimated duration in seconds. **Any** token may be
+  the duration, not only the last one, because a suffix after the duration is common
+  (`…_0.1mm_PLA_MK4IS_11h41m_bed1.bgcode`). When more than one token is duration-shaped, the one
+  nearest the end of the name is the estimate and the others stay name text.
+- The material is a token in the material list (below). Where the name follows the slicer's own order —
+  nozzle, layer height, material — the token immediately after the layer-height token is taken first,
+  and the list decides only when the positional token is not the material.
+- A token matching a known printer-model family is the printer model; `MK4IS` is `MK4` plus the
+  `IS`/`IS+` input-shaper suffix, and `MK3.9`/`MK3.5` are their own entries, not `MK3` variants.
+- Every field not found is null. Nothing is inferred from the file size or the print history, and a
+  name with no duration-shaped token yields **no estimate** rather than a guess.
+
+**The two lists are data, not code.** `material` is matched against a list held as data in the module's
+data directory (§11), seeded with PLA, PETG, ASA, ABS, TPU, PC, PVB, HIPS, PVA, **FLEX** and compound
+forms such as `PLA+`. FLEX is in that seed because 83 files on the reference tree state it; before it
+was added those files read an em dash in the Material column and fell into the `not in file name`
+filter bucket while their names plainly carried a material. A material missing from the list is not an
+error — the file reads `not in file name` until the list is extended — and extending the list needs no
+release, because it is data.
+
+`printer_model` is matched against a second list on the same footing, seeded with MK3, MK3S, MK3.9,
+MK3.5, MK4, MK4S, MINI, COREONE and **XL**. It grows the same way, and the reference tree's three gaps
+— XL, MK3.9 and MK3.5 — are exactly what a closed code list produces.
 
 Files that do not follow the convention — firmware `.bbf`, `BOOT.BIN`, hand-renamed files — keep all
 slicer fields null, are still indexed, and rely on a content read (§7) if the operator has enabled
@@ -123,23 +141,36 @@ One record per job row returned by the server's job history for the indexed prin
   reads `PRINTING` with `outcome: unknown` and `ended == started`. That shape is a phantom row the
   history feed repeats for a job that already ended, and counting it would tell the operator *I don't
   know how it ended* about a print that plainly did.
-- When a group holds only non-terminal rows, it counts once with no duration and `outcome: unknown`. A
-  file being printed right now therefore adds at most one to `times_printed`.
+- When a group holds only non-terminal rows, it is kept in the history grid with no duration and
+  `outcome: unknown`, but it does **not** increment `times_printed` and does **not** set
+  `last_printed_at`: those count terminal jobs only, so the number means what a reader assumes. A job
+  printing right now is shown as printing on its own page and moves the count when it settles (FR-38).
 - Dedupe never merges two different `job_id`s, however identical their fields. Two prints of one file
   are two jobs, and a file printed six times reads as six.
 
 ### 4.2 Join rule
 
-- **Primary:** case-folded `folder` + case-folded `short_name` against the job's `printer_path`
-  directory and its 8.3 file name. This resolved 104 of the 107 measured rows.
-- **Fallback:** case-folded `display_name`, for rows the primary rule missed. All 107 resolved with the
-  fallback, over 53 distinct files.
+Listing paths carry **no** leading slash (`usb/rich/fence`); job paths carry one and use 8.3 names for
+every segment (`/usb/RICH/FENCE/FENCEP~1.GCO`). The join therefore normalises, and it does so in this
+order:
+
+- **Primary:** `casefold(trimprefix("/", dirname(job.printer_path))) == casefold(folder)` **and**
+  `casefold(last segment of job.printer_path) == casefold(short_name)`. On the measured set this
+  resolved 104 of the 107 rows. Raw equality resolved none, and case-insensitive equality on the whole
+  path resolved none either, because of the leading slash.
+- **Fallback:** case-folded `display_name`, for rows the primary rule missed. The fallback exists for
+  one measured shape: a job path whose **directory** is itself an 8.3 name —
+  `/usb/ALEXAN~1/67_KIN~1.GCO` — so its directory cannot be compared with a real folder name at all.
+  Both measured exceptions are of that shape.
 - The fallback is never the primary key: `display_name` alone is not unique on the measured tree —
   three names were each shared by two files — so a display-name match with more than one candidate is
   left unmatched rather than assigned to the first.
 - A row that matches nothing — the file was deleted or renamed after the print — stays in the history
-  with `matched_path: null`, and its count is reported on the details page's history line so an
-  incomplete record is visible as incomplete.
+  with `matched_path: null` and is a legal state, not a failure. Its count appears once, as the fixed
+  line on the Explorer's count area (FR-21); no file's page shows another file's rows.
+- The join never crosses printers: a job row belongs to the printer it was listed for, and a row from
+  one printer's history is matched only against that printer's files.
+- In the measured order: 107 rows dedupe to **102 distinct job ids**, which join to **53 files**.
 
 ## 5. Derived aggregates
 
@@ -147,26 +178,39 @@ One record per job row returned by the server's job history for the indexed prin
 `total_print_seconds` are computed from the deduped, joined history once per index build, never at
 render time.
 
-- `times_printed` counts **jobs**, not rows, and not distinct durations.
-- `last_printed_at` is the newest `started`, and that row is also the first row of the details page's
-  history grid.
+- `times_printed` counts **terminal jobs**, not rows, and not distinct durations. A running job is not
+  counted; it is shown separately as *printing now* (FR-38).
+- `last_printed_at` is the newest `started` of a terminal job, and that row is also the first row of the
+  details page's history grid.
 - `last_duration_seconds` prefers the newest job that carries a duration, so a phantom row at the top
   of a file's history does not blank the duration of the print that ended before it.
 - `total_print_seconds` sums only durations that exist. A file with three zero-length records and one
-  8h 44m record reads as 8h 44m total, not as four prints averaging two hours.
+  8h 44m record reads as 8h 44m total, not as four prints averaging two hours. It is kept deliberately:
+  it answers a question the operator asks — how much machine time this file has cost — it costs one
+  addition per joined job, and every duration it sums is already in the record. It is a decision, not a
+  leftover, and a later reader should not delete it as one.
 - None of the five is inferred from the estimated duration in the file name.
 
-## 6. Thumbnail presence
+## 6. Thumbnail presence, and who decides it
 
-- The index stores presence only: `unknown`, `present` or `absent`. No image bytes are stored.
-- Indexing does **not** probe the thumbnail route. Probing 1,248 files would add 1,248 requests to a
-  walk that already costs 476, for a value only the 25 visible rows need.
-- The route is asked on demand for the rows a page shows, and the answer is remembered, so the second
-  view of a page issues no requests for files already known `absent`.
-- The image itself is fetched by the browser from the host's device thumbnail route, as the signed-in
-  person, so file bytes never pass through the module.
-- A 404 is `core.storage/NO_THUMBNAIL` and is the only answer that means *no picture*. A 5xx or a
-  timeout leaves the value `unknown`, and the UI shows the placeholder without recording an absence.
+- **The browser's own image request decides presence.** A placeholder appears when that request comes
+  back 404 or the image fails to load — exactly the FR-32 behaviour — so nothing in the module waits on
+  a probe to decide what to draw.
+- The module serves the image itself, from `GET /thumbnail?path=` (FR-91): it checks that the caller may
+  view that printer, then fetches the device thumbnail route as the module — which holds the
+  per-printer operate grant — and relays the bytes in the response. That route exists because a viewer
+  holds only `observe` and could not fetch the device route at all, and the preview is one of the
+  operator's explicit requirements.
+- **No image bytes are stored.** Not in the index, not on disk, not in a log: the image is held only
+  for the in-flight response.
+- `has_thumbnail` is a **cached hint**, learned the first time the details page asks, and never a value
+  the grid depends on. It is `unknown` until then.
+- Nothing is probed while indexing: probing 1,248 files would add 1,248 requests to a walk that already
+  costs 476, for a value only the visible rows need. A page view issues at most the 25 image requests
+  the browser itself makes, and none of them is the module's (NFR-4).
+- A 404 is `core.storage/NO_THUMBNAIL` and the only answer that means *no picture*; it is relayed as
+  404. A 5xx or a timeout is a failure, never an absence: `has_thumbnail` stays `unknown` and the page
+  draws the placeholder with its failure text.
 
 ## 7. Deep metadata from inside the file
 
@@ -188,8 +232,9 @@ it never implies that a missing support setting means no supports.
 ### 7.2 What a `.gcode` file carries, as measured
 
 PrusaSlicer 2.9.x writes an ASCII file whose **head** is only the `; generated by PrusaSlicer …` line
-plus embedded thumbnails — 71,344 bytes on a 155 MB file. The useful part is the **tail, roughly the
-last 16.6 KB**:
+plus embedded thumbnails — 71,344 bytes on a measured 155 MB file. The head is the generator line and
+the pictures, not the model, and the tree's largest file is 690.8 MiB (NFR-14), so the head is the cheap
+end of any file. The useful part is the **tail, roughly the last 16.6 KB**:
 
 ```
 ; estimated printing time (normal mode) = 8h 44m 12s
@@ -244,12 +289,13 @@ file rather than of its name.
 
 ### 7.4 The raw metadata document
 
-One JSON document per file version, in `module-data/<name>/meta/`, named from the file's version:
+One JSON document per file version, in `module-data/<name>/printers/<device id>/meta/`, named from the
+file's version:
 
 | Key | Contents |
 | --- | --- |
 | `schema_version` | Integer. A newer document is refused by name. |
-| `path`, `version` | Which file version this describes. |
+| `printer_id`, `path`, `version` | Which printer's file version this describes. |
 | `read_at`, `read_bytes` | When the read ran and how many bytes it consumed. |
 | `source` | `prusalink-head` or `prusalink-file`. |
 | `complete` | False when the read was cut short; a partial document is kept and marked, never presented as whole. |
@@ -283,8 +329,10 @@ A download for enrichment is permitted. What the module may and may not do with 
   content has to be walked more than once — a `.gcode` read that wants both a head and a tail pass.
   One temporary file exists at a time, and it is deleted **immediately** after the extraction,
   including on the error path. A file left behind by an interrupted download is removed when the
-  module next starts. Free space is checked before the download begins; a file that will not fit is
-  skipped rather than allowed to fill the volume.
+  module next starts. Free space is checked before the download begins and a download is refused unless
+  **twice the file's own size** is free on the volume (NFR-14); a file that cannot be made room for is
+  skipped rather than filling the disk, and one larger than a whole day's budget is not started at all
+  (FR-83).
 - **Nothing is kept.** After the pass the module holds the extracted metadata document (§7.4) and
   nothing else. No file content is ever served on a route, cached for a later request, copied to a
   host storage, or written to a log.
@@ -307,14 +355,17 @@ through PrusaLink — and the Connect listing already supplies `size`, so the mo
 
 **What it costs** (measured). About 128 KB/s served. One 49 MB file took 383 s. An early close works
 cleanly: the first 64 KiB arrive in about 0.35 s and the printer is healthy afterwards. The tree is
-14.5 GiB, so a full read of every `.gcode` is **tens of hours**.
+14.5 GiB, but the deep read touches only its `.gcode` files: **571 files, 10.04 GiB, about 23.4 hours of
+the printer's own time** — about 22 days elapsed at the default budget. The head read is a different
+order of magnitude altogether: **666 files, 43.6 MB, about four minutes**, once per file version. Both
+reads pause while a print is running.
 
 **The two reads, and their caps.**
 
 | Read | Scope | Bytes | Time | Cap |
 | --- | --- | --- | --- | --- |
-| Head | `.bgcode` only | ≤ 64 KiB | ~0.35 s per file | 64 KiB, one at a time, closed as soon as the text block is decoded |
-| Full | `.gcode`, only with `enrich_gcode_full_read` | the whole file | 383 s for 49 MB | `enrich_gcode_daily_mb` per day (default 500 MB), one at a time, paused during a print; the copy is deleted immediately after extraction and the SHA-256 is taken as the bytes pass |
+| Head | `.bgcode` only | ≤ 64 KiB | ~0.35 s per file; 666 files / 43.6 MB / ~4 min for the whole pass | 64 KiB, one at a time, closed as soon as the text block is decoded; pauses while a print runs |
+| Full | `.gcode`, only with `enrich_gcode_full_read` | the whole file | 383 s for 49 MB; 571 files / 10.04 GiB / ~23.4 h of printer time, ~22 days at the default | `enrich_gcode_daily_mb` per **printer** per day (default 500 MB) — each enabled printer has its own queue and its own budget (FR-110) — one at a time, paused during a print, started only when the file fits the day's remainder, and a file larger than the whole budget is skipped (FR-83); the copy is deleted immediately after extraction and the SHA-256 is taken as the bytes pass |
 
 **The full read is best effort by design**: it is off unless the operator enables it, it stops at its
 daily budget and resumes at the next window, it remembers which file versions it completed so a
@@ -327,7 +378,9 @@ records why a hash is never the purpose of a download.
 
 ## 9. Identity and change rule
 
-**A file version is its path plus its size plus its modified time.**
+**A file version is its path plus its size plus its modified time, on one printer.** Identity therefore
+has four parts — `printer_id` and those three — and the same path on two printers is two files, never
+one.
 
 - Two listing entries are the same version when all three are equal. A difference in either size or
   modified time is a **new version**: the record keeps its `path`, its raw document is dropped and
@@ -335,8 +388,9 @@ records why a hash is never the purpose of a download.
 - `modified` alone is not enough: a copy that preserves the timestamp is a different file with a
   different size, and a rewrite that preserves the size is a different file with a different time.
 - Deletion is not detected by timestamps. Entries carry no revision or generation, so a removed file
-  simply stops appearing. **A folder's rows are replaced wholesale by a completed read of that folder**
-  — never merged on modified time, never removed because a timestamp looks old.
+  simply stops appearing. **A folder's rows are replaced wholesale by a completed read of that folder** —
+  never merged on modified time, never removed because a timestamp looks old — and only while that
+  printer's storage is mounted (FR-93).
 - A row carries `folder_read_at`. A folder whose last read failed keeps its previous rows and their
   previous timestamp; it is never emptied by a failure, and a failed read is never recorded as an empty
   folder.
@@ -345,37 +399,79 @@ records why a hash is never the purpose of a download.
 
 ## 10. Folder records
 
-One row per folder that has completed a read: `path`, `read_at`, `entries_seen`, `complete`.
-`complete` is false while a read is in progress or was answered with an empty item list and a reading
-flag; a folder with `complete: false` contributes no files, because its rows have not arrived. The
-folder count, the progress line and the daily sweep all come from this table.
+One row per folder **per printer**: `printer_id`, `path`, `read_at`, `entries_seen`, `complete`,
+`attempts_this_pass`.
 
-## 11. The index document
+`complete` describes the **current attempt**, never the stored rows: it is false while a read is in
+progress, and while the answer is an empty item list carrying a reading flag (FR-61). The rows a folder
+contributes always come from its **last completed read**, so a folder that completed once and is
+re-reading keeps its rows and `complete: false` empties nothing. A folder that has never completed a
+read contributes no rows and is never recorded as empty. The folder count, the progress line and the
+daily sweep all come from this table.
 
-One JSON document in the module's data directory (`module-data/<name>/index.json`), written
-atomically through a temporary file:
+## 11. The index documents — one per printer
+
+**One document per enabled printer**, in the module's data directory
+(`module-data/<name>/printers/<device id>/index.json`), written atomically through a temporary file.
+They are never merged: a printer's document is replaced only by that printer's own completed reads, and
+one printer's failure never touches another's (FR-109).
 
 | Key | Contents |
 | --- | --- |
-| `schema_version` | Integer. A document written by a newer release is refused by name rather than half-read. |
-| `printer` | The printer's id and display name the index was built for. A different `printer` setting invalidates the document. |
-| `built_at`, `completed_at` | When the current build started and when the last full sweep completed. |
-| `folders` | The folder records of §10. |
-| `files` | The file records of §2, one per path. |
-| `history` | The deduped history records of §4. |
-| `history_unmatched` | Count of history rows with `matched_path: null`. |
-| `enrich_queue` | The file versions still to be deep-read, in order, with the bytes spent so far today. |
+| `schema_version` | Integer, per document. A document written by a newer release is refused by name rather than half-read, and refusing one printer's document never stops another's from loading. |
+| `printer` | That printer's id and name. A `printer` setting that excludes a device removes its document. |
+| `walk_state` | `idle`, `walking` or `backoff`, with the attempt count and the time of the last attempt — the scheduler's own record for this printer (FR-110). |
+| `built_at`, `completed_at` | When this printer's current build started, and when its last full sweep completed. |
+| `folders` | The folder records of §10, for this printer. |
+| `files` | The file records of §2, one per path on this printer. |
+| `history` | The deduped history records of §4 for this printer. |
+| `history_unmatched` | Count of this printer's history rows with `matched_path: null`. |
+| `enrich_queue` | This printer's file versions still to be deep-read, in order, with the bytes spent so far today. |
+| `storage_state`, `connection_state` | `mounted` / `absent` (FR-93) and `connected` / `not answering`, as last observed. |
 
-Size, for the measured tree: 1,248 file records at roughly 500 bytes each is under 1 MB of JSON and a
-few MiB resident after decode. The raw metadata documents live beside the index, one per read file
-version, and are not part of it.
+Beside the index documents sit the module's own small files, none of which is an index: `enabled.json`
+(the enabled flag per device id, FR-108), `materials.json` and `printer-models.json` (the two name lists
+of §3), and each printer's `meta/` directory (the raw documents of §7.4).
+
+Size, for the measured tree: 1,248 file records at roughly **500 bytes each** is under 1 MB of JSON and
+a few MiB resident after decode — **per printer**. NFR-1's 48 MiB ceiling covers the sum across every
+enabled printer, which is why the measurement is repeated with the number of printers enabled (FR-112).
+The raw metadata documents live beside the index documents, one per read file version, and are part of
+no index.
+
+### 11.1 The live state — held in memory, never persisted
+
+The left pane and the details page's state line need values that are stale the moment they are written,
+so they live for the length of a response and are stored nowhere:
+
+| Value | Where it comes from | Why it is not in an index |
+| --- | --- | --- |
+| Printer name, model, firmware | the host's device record | changes without any file changing |
+| `connected` | the host's device record | "not answering" is a fact about right now |
+| The printer's own state word | the host's device record | it is the printer's word, not the module's |
+| The running job: id, file path and name, progress, elapsed, remaining | the host's job row for the running job, plus the job events of FR-64 | a stored progress figure is a wrong progress figure |
+| The `printing now` marker beside a count | the same job row | the count itself stays the index's own |
+
+`/live` and `/printer-state` answer from these and from the index; they read no printer's folders and run
+no enrichment (FR-105). A value the host does not report is not invented: the pane says it is not
+reported.
 
 ## 12. Measured live facts (background)
 
 Measured against one live instance and one MK4 printer during programme research. These are the
 numbers the design and the budgets are built on, not targets.
 
-**The tree.** 1,248 files across 341 folders (root included), 14.5 GiB, four levels deep.
+**The tree.** 1,248 files across 341 folders (root included), 14.5 GiB, four levels deep. The largest
+single file is **690.8 MiB** (`usb/taran/MECCA_full_bed_0.4n_0.1mm_PLA_MK4IS_3d3h43m.gcode`,
+724,381,206 bytes) — about 90 minutes of a single download at the measured speed, and 1.4 days of the
+default daily budget.
+
+**The file-name convention, counted.** Of the 1,248 names, 1,207 carry a duration-shaped token once days
+are allowed (`3d3h43m`, `1d11h17m`) and 1,178 carried one under the older grammar that stopped at hours;
+20 more have a duration that is followed by a suffix (`…_11h41m_bed1.bgcode`) and so are not the last
+token; 21 carry no duration anywhere and correctly read null. The material set reaches 1,230 files once
+**FLEX** is included — 83 files state it — against 1,149 without it. Nine of the ten largest files carry
+a day component, which is why the missing day unit cost the flagship files their estimate.
 
 **A full folder walk.** 476 listing requests at about one second spacing, roughly 15 minutes wall
 clock. Per request: median 0.38 s, worst 1.35 s, 0.44 MB of JSON in total. 93 of the 476 responses
@@ -388,9 +484,13 @@ re-read, 3 on a third, and 18 folders were still reading after three attempts an
 later pass. **An empty item list with that flag is not an empty folder** (FR-61). `refresh=true` is the
 costly call — it puts a request on the printer's wire — and is never used while a print is running.
 
-**Print history.** 107 rows today, over 53 distinct files. The primary join (case-folded folder plus
-8.3 short name) resolved 104 of the 107; the display-name fallback resolved the remaining 3, reaching
-107 of 107. Display names alone are not unique: three of them were each shared by two files.
+**Print history.** 107 rows today, which dedupe to **102 distinct jobs over 53 files** — five of the rows
+are the phantom repeats of jobs that had already ended (§4.1). The primary join (case-folded folder plus
+8.3 short name, after stripping the job path's leading slash) resolved 104 of the 107 rows; the
+display-name fallback resolved the remaining 3, both of them job paths whose directory is itself an 8.3
+name. Raw equality resolved none and whole-path case-insensitive equality resolved none, because the
+listing path has no leading slash and the job path has one. Display names alone are not unique: three of
+them were each shared by two files.
 
 **PrusaLink on the same printer.** Reachable on port 80 with HTTP Digest authentication; answers a
 listing, a file download and thumbnails. No recursive listing, no metadata block and no size field in
@@ -401,14 +501,17 @@ is public, and the port and the behaviour are what the design depends on.
 
 **Inside the files.** A `.bgcode` file's metadata block chain ends at offset 42,257 (magic `GCDE` at 0,
 file metadata block, text metadata block, QOI thumbnail), so a 64 KiB head read captures the map. A
-PrusaSlicer 2.9.x `.gcode` file's head is `; generated by …` plus thumbnails, 71,344 bytes on a 155 MB
-file, and everything useful sits in the last ~16.6 KB.
+PrusaSlicer 2.9.x `.gcode` file's head is `; generated by …` plus thumbnails, 71,344 bytes on a measured
+155 MB file, and everything useful sits in the last ~16.6 KB.
 
 **What that decided.** The name convention plus the Connect listing plus the print history are the
-primary sources, because they cost nothing per file. A `.bgcode` head read is cheap and belongs in the
-optional enrichment. A `.gcode` full read is the only way to the printer-settings block and is
-therefore an explicit, disabled-by-default, budgeted background pass. A hash is only ever a by-product
-of a read that was already happening for its settings, never a reason to download.
+primary sources, because they cost nothing per file. The `.bgcode` head read is cheap — 666 files,
+43.6 MB, about four minutes for the whole tree — so it is **on by default** whenever PrusaLink is
+configured, not an optional extra. A `.gcode` full read is the only way to the printer-settings block and
+is therefore an explicit, off-by-default, budgeted background pass, with the budget **per printer** and a
+per-file ceiling that keeps one 691 MiB file from eating a day and a half of a 22-day pass. A hash is
+only ever a by-product of a read that was already happening for its settings, never a reason to
+download.
 
 ## 13. What the record deliberately does not hold
 
@@ -417,13 +520,25 @@ of a read that was already happening for its settings, never a reason to downloa
   content is cached, copied to a host storage, or logged.
 - **A content hash for a file that was not read.** `sha256` exists only where a deep read already
   happened, because producing it any other way means a download for no other purpose (§7.6).
-- **A thumbnail image.** Presence only; the browser fetches the image from the host.
+- **A thumbnail image.** `has_thumbnail` is a cached hint and nothing more; the module relays the image
+  from the device route on its own `/thumbnail` route and stores no bytes (§6).
 - **A fixed schema for the slicer configuration.** It is a map (§7.3). Adding a named field for one
   setting is a change to this document first.
-- **The printer's live state.** Read at the moment of a print start and shown as the printer's own
-  state word; not part of the index, because it is stale the moment it is written.
+- **The printer's live state.** Read for the left pane and the details page's state line, shown as the
+  printer's own words, and never stored: it is stale the moment it is written (§11.1).
 - **Anything the module invents.** No tags, no favourites, no "similar files", no guessed material from
   a print history row.
+
+### 13.1 Held but deliberately not shown
+
+FR-49 allows a field to be held without appearing on a screen, but only if it is named here. These three
+are:
+
+| Field | Why no screen shows it |
+| --- | --- |
+| `folder_read_at` | the age of the index is already stated once, in the index line; a per-row read time in a cell would be noise beside the modified date |
+| `version` | it is the identity rule's own key (§9); it changes when nothing a reader cares about changed, so it is a storage fact, not a fact about the file |
+| `raw_doc` | it is the name of a document on the module's disk, and its existence is already reported by `config_state` and `config_keys` |
 
 ## 14. Deferred, recorded so it is not rediscovered as a good idea
 
