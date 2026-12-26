@@ -1,134 +1,137 @@
-# prusa-connect-printer-explorer
+# Printer file explorer 0.1.0
 
-A Prusa Connect module that indexes the files on your printers' own USB sticks and serves a
-search-first page over them. Type part of a name, narrow by material or by when it was last
-printed, read the settings a file was sliced with, and start a print from a row — with the
-printers you can see listed beside it and the one you pick shown live.
+Searches the files on your printers' USB sticks, showing name, material, print history and slicer
+settings, and starts a print — which needs an operator grant an administrator writes on that printer.
 
-It only reads what is on the printer's storage and starts a print, and never offers download,
-delete, rename, move, upload or copy.
+## What it is
 
-## What it does
+A search-first page over the files your printers hold. Type part of a name, narrow by material or by
+when it was last printed, read the settings a file was sliced with, and start a print from a row or
+from the file's own page. It only reads what is on the printer's storage and starts a print; it never
+offers download, delete, rename, move, upload or copy.
 
-The printer's screen lists one folder at a time, in whatever order the filesystem returns, with
-8.3-truncated names and no way to search. This module builds one index per enabled printer —
-every folder, every file, with the slicer's own convention read out of the name: material,
-nozzle, layer height, printer model and estimated duration — joins the server's print history to
-it, and serves a search-first grid over the whole fleet you can see.
+It indexes **every printer you can see that is switched on**, one folder at a time, one request a
+second, and joins the server's print history to the files by the printer's own short names.
 
-It is a finder, not a file manager. Its only write is one print-start command, behind a
-confirmation.
+## Before you start: the grant, once per printer
 
-**This tree is not a release yet.** The manifest, the routes, the scheduler that walks the
-printers, the enrichment worker and the store are here; the page under `ui/` is the one piece
-still missing, and the module installs, starts and serves every route without it. The changelog
-says the same thing in the same words.
+Reading a printer's folders takes the **operate** class, and an install records it and **withholds**
+it: the install grants the module the viewer role on the organisation and no role above it. So the
+first install needs one command per printer, written by a signed-in administrator.
 
-## Install
-
-The module installs like any other: build the release directory, then hand it to `module add`.
+**Without it the page lists nothing and says why**, with the request below already filled in with that
+printer's device id and this instance's name — you can copy it from the page. The commands, if you
+prefer to write them yourself:
 
 ```sh
-# 1. build
-go build ./...
-mkdir -p dist
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/prusa-connect-printer-explorer .
-cp module.yaml dist/
-
-# 2. install, and read the line that says operate was withheld
-/prusa_connect module add -from ./dist
-```
-
-## The grant step, once per printer
-
-Reading a printer's folders takes the **operate** class, and an install records `operate` and
-**withholds** it: `module add -approve` grants the viewer role on the organisation and no role
-above it. So this step is not optional, and it is one command per printer:
-
-```sh
-# 1. install, and read the line that says operate was withheld
-/prusa_connect module add -from ./dist
-
-# 2. find the printer's device id (Devices, in the Connect app), then write the grant as a
-#    signed-in administrator, once per printer, substituting the instance and the id
 CONNECT=http://localhost:8080
-DEVICE=<the printer's device id>
-INSTANCE=<this instance's name>
+DEVICE=<the printer's device id, from Devices in the Connect app>
+INSTANCE=<this instance's name, e.g. printer-explorer>
+
+# 1. write the grant
 curl -s -X POST "$CONNECT/api/v1/grants/device/$DEVICE" \
   -H 'content-type: application/json' \
   -d "{\"relation\":\"operator\",\"subject\":\"sink:$INSTANCE\"}"
 
-# 3. read it back — the only proof short of a folder read
+# 2. read it back — the only proof short of a folder read
 curl -s "$CONNECT/api/v1/grants/subject/sink:$INSTANCE/direct"
 ```
 
-A reinstall of the same module keeps a direct device grant; only removing the module withdraws
-it, so a fix does not cost you the grant twice.
+A reinstall of the same module keeps a direct device grant; only removing the module withdraws it, so
+a fix does not cost you the grant twice. **A release that changes `checks:` or `egress:` has to be
+re-added rather than restarted**, because an in-place upgrade keeps the declaration you approved.
 
-## The first run without the grant
+## Settings — seven, every one optional
 
-The module installs, serves, and lists nothing. The printer's row says *needs the operator
-grant*, the grid says so, and the page prints the request above with the device id and the
-instance's subject already substituted. Nothing crashes, nothing exits, and no screen blames the
-printer.
+| Key | What it does |
+| --- | --- |
+| `printer` | The one printer to index, by device id, or empty for every printer you can see. |
+| `prusalink_url` | That printer's PrusaLink address: plain http, port 80, `http://10.0.0.114`. |
+| `prusalink_user`, `prusalink_password` | Its Digest credentials. The password is never stored, logged or shown. |
+| `enrich_from_prusalink` | `true` by default: read the start of each `.bgcode` for its settings (~64 KiB, ~0.35 s a file). |
+| `enrich_gcode_full_read` | `false` by default: download each `.gcode` once to read the settings at its end. |
+| `enrich_gcode_daily_mb` | The full read's budget per printer per day, 1 to 10240, clamped and logged. |
+
+PrusaLink is optional and one address serves one printer: with it set you get the settings inside
+files and the preview picture; without it you get names, dates and print history, and the page says so
+on each file rather than pretending.
+
+**The full read is off by default for a reason.** On the measured tree it is 571 `.gcode` files,
+10.04 GiB, about 23.4 hours of the printer's own time at ~128 KB/s, so it runs in the background under
+the daily budget and pauses while a print runs. Turn it on if you want the configuration of files that
+are not `.bgcode`; leave it off if you want the printer free.
+
+## Installing a release you built
+
+The release layout is `module.yaml` at the root, one binary per platform named
+`<name>_<goos>_<goarch>` (`.exe` on Windows), the `ui/` bundle beside it, and a `checksums.txt`
+listing every file.
+
+```sh
+# 1. build the release from the tree as it will be tagged (see "Building it locally")
+# 2. copy it where the core can read it, as the core's own user
+docker cp dist/. prusa_connect:/tmp/release
+docker exec -u 10001 prusa_connect sh -c \
+  'cp -R /tmp/release /config/config.d/release-$(git rev-parse --short HEAD)'
+docker exec -u 10001 prusa_connect sh -c 'cd /config/config.d/release-* && sha256sum -c checksums.txt'
+
+# 3. install it by its repository identity, with -approve
+docker exec prusa_connect /prusa_connect module add -approve \
+  -from /config/config.d/release-<sha> \
+  github.com/nothingmn/prusa-connect-printer-explorer@0.1.0
+
+# 4. the CLI writes the record; the running core has to read it again
+docker restart prusa_connect
+
+# 5. prove it: healthy, ready, serving
+docker ps --format '{{.Names}} {{.Status}}' | grep prusa_connect
+curl -s http://127.0.0.1:8080/api/v1/readiness
+curl -s http://127.0.0.1:8080/api/v1/modules/com.github.aux.nothingmn.prusa-connect-printer-explorer/status
+```
+
+`module add` prints every setting, the connection it declares, and the line that matters:
+
+```
+granted     org:local#viewer@sink:prusa-connect-printer-explorer for observe. …
+not granted operate. It needs the operator role on the organization, and a module holds the viewer
+            role there and no role above it. It may still ask whether a person may operate
+memory      64 MiB, set by the author (memory_mib)
+enabled     yes
+```
 
 ## What it costs
 
 | What | How much | Where it is stated |
 | --- | --- | --- |
-| First index of the reference tree | 476 listing requests, ~15 min at 1 s spacing, 0.44 MB of JSON | the index line and `/status` |
+| First index of the reference tree | 341 folders, 1,248 files, ~9 min at one request a second | the index line and `/status` |
 | `device.files` per folder | median 0.38 s, worst 1.35 s; 19.5 % answered from the server's cache at ~6 ms | this table |
 | Head read (`.bgcode`) | 666 files, 43.6 MB, ~4 min, ~0.35 s a file | `enrich_from_prusalink`'s summary |
 | Full read (`.gcode`) | 571 files, 10.04 GiB, ~23.4 h of printer time, ~22 days at 500 MB/day | `enrich_gcode_full_read`'s summary |
 | The largest file | 690.8 MiB: ~90 min of the one temporary slot, 1.4 days of budget | the file's own page |
-| Memory | 64 MiB declared, 48 MiB measured ceiling for the sum of every enabled printer | NFR-1 |
+| Memory | 64 MiB declared; **26.0 MiB resident measured** at one printer and 1,248 files | NFR-1, §6.4 |
 | Disk | under 1 MB of index per printer; one raw document of 200–400 keys per read version | NFR-13 |
 | Temporary space | one file at a time, deleted immediately, refused unless 2× its size is free | NFR-14 |
-
-The two PrusaLink switches are the two figures an order of magnitude apart: the head read is on
-whenever the address and credentials are set and costs about four minutes once per file version;
-the whole-file `.gcode` read is **off** and costs about 23 hours of the printer's time, so it
-runs in the background at `enrich_gcode_daily_mb` (500 MB a day by default) per printer and
-pauses while a print runs.
-
-## Settings
-
-Seven, every one optional:
-
-| Key | What it does |
-| --- | --- |
-| `printer` | The one printer to index, by device id, or empty for every printer you can see. |
-| `prusalink_url` | The PrusaLink address of one printer: plain http, port 80, `http://10.0.0.114`. |
-| `prusalink_user`, `prusalink_password` | That printer's Digest credentials. The password is never stored, logged or shown. |
-| `enrich_from_prusalink` | `true` by default: read the start of each `.bgcode` file for its settings. |
-| `enrich_gcode_full_read` | `false` by default: download each `.gcode` file once to read the settings at its end. |
-| `enrich_gcode_daily_mb` | The full read's budget per printer per day, 1 to 10240, clamped and logged. |
-
-One address serves one printer: the option is single while the module indexes a fleet, so every
-other printer's pages say the settings inside a file have not been read rather than pretending.
 
 ## What it stores, and where
 
 In the one writable directory the module's `needs.data` grant names:
 
-- `printers/<device id>/index.json` — that printer's files, folders, walk state and deduped
-  print history, one document per printer, each with its own schema version;
-- `printers/<device id>/enrich.json` — the deep-read queue, the day's spend and the versions
-  already read, written by the enrichment worker alone;
-- `printers/<device id>/doc.json` — the scheduler's own record: its walk state and the next
-  daily sweep, kept apart so publishing a folder rewrites the index and not this;
+- `printers/<device id>/index.json` — that printer's files, folders, walk state and deduped print
+  history, one document per printer, each with its own schema version;
+- `printers/<device id>/enrich.json` — the deep-read queue, the day's spend and the versions already
+  read, written by the enrichment worker alone;
+- `printers/<device id>/doc.json` — the scheduler's own record: its walk state and the next daily
+  sweep, kept apart so publishing a folder rewrites the index and not this;
 - `cursor.json` — where the host's event stream resumes from, so a restart resumes rather than
   replaying a day of frames;
-- `printers/<device id>/meta/<version key>.json` — one raw metadata document per file version
-  that has been read, loaded on demand and never resident;
-- `enabled.json`, `materials.json`, `printer-models.json` — which printers you switched on, and
-  the two name lists the reader matches against.
+- `printers/<device id>/meta/<version key>.json` — one raw metadata document per file version that has
+  been read, loaded on demand and never resident;
+- `enabled.json`, `materials.json`, `printer-models.json` — which printers you switched on, and the two
+  name lists the reader matches against.
 
-The two name lists are **data**: a material or a model the module has never seen is read as soon
-as it is in the list, with no release.
-
-Nothing else is kept. A downloaded file is deleted the moment its metadata has been extracted,
-and a copy left behind by an interruption is removed at the next start.
+The two name lists are **data**: a material or a model the module has never seen is read as soon as it
+is in the list, with no release. Nothing else is kept: a downloaded file is deleted the moment its
+metadata has been extracted, and a copy left behind by an interruption is removed at the next start.
 
 ## What it never does
 
@@ -141,10 +144,18 @@ and a copy left behind by an interruption is removed at the next start.
 
 ## The page
 
-The browser bundle under `ui/` — the two-pane Explorer and the file details page, Svelte 5 and
-`@prusa/connect-ui` — is **pending wave B** and is not in this tree. The module installs, starts
-and serves every route without it, which is why this is a missing page rather than a missing
-module; the manifest's `ui:` block declares what the bundle will provide.
+The browser bundle lives in `ui/` — the two-pane Explorer and the file details page, Svelte 5 and
+`@prusa/connect-ui` — and is **committed built**, so what the host serves is what the source compiles
+to: `ui/dist/ui/index.js` and `ui/dist/ui/locales/en.json`. There are two hash routes, `#/` for the
+Explorer and `#/details?printer=<id>&path=<path>` for one file.
+
+To check the host is serving it, ask for the entry the manifest names:
+
+```sh
+curl -s -o /tmp/ui.js -w '%{http_code} %{size_download}\n' \
+  http://127.0.0.1:8080/api/v1/modules/com.github.aux.nothingmn.prusa-connect-printer-explorer/ui/ui/index.js
+sha256sum /tmp/ui.js ui/dist/ui/index.js      # the two hashes are equal
+```
 
 ## Building it locally, with no Go toolchain and no Node
 
@@ -157,11 +168,8 @@ ln -sfn ../core .core
 docker run --rm --user $(id -u):$(id -g) \
   -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath -e CGO_ENABLED=0 \
   -v "$PWD:/work" -v "$PWD/../core:/core:ro" -w /work \
-  golang:1.26-bookworm go build ./...
+  golang:1.26.11 go build ./...
 ```
-
-`.core` is git-ignored: it is someone else's tree, and the marketplace builder makes its own
-checkout there.
 
 The gates, in the order they are read:
 
@@ -177,16 +185,19 @@ CGO_ENABLED=1 go test ./... -race -count=1
 python3 scripts/manifest-ceilings.py module.yaml
 ```
 
-The cross-build comes before the tests on purpose: `module.yaml` declares `windows_amd64`, and
-the free-space question behind the deep read has one implementation per platform, so a
-Windows-only compile error is a red minute rather than a red release.
+The cross-build comes before the tests on purpose: `module.yaml` declares `windows_amd64`, and the
+free-space question behind the deep read has one implementation per platform, so a Windows-only
+compile error is a red minute rather than a red release. The bundle is built in `node:22-bookworm` with
+`pnpm install --frozen-lockfile && pnpm run build`, twice, and the two trees are compared with `diff -r`.
 
 ## Docs
 
-The locked product documents and the technical design are in `docs/`: `product-requirements.md`
-(what it must do), `ui-specification.md` (the two screens), `data-model.md` (every field and
-where it comes from), `decisions.md` (every ruling behind them), and `technical-design.md` (the
-repository, the packages, the routes, the readers, the tests and the gates).
+`docs/`: `product-requirements.md` (what it must do), `ui-specification.md` (the two screens),
+`data-model.md` (every field and where it comes from), `decisions.md` (every ruling behind them),
+`technical-design.md` (the repository, the packages, the routes, the readers, the tests and the gates),
+`acceptance-0.1.0.md` (the acceptance run, with the command and output beside each criterion) and
+`audit.md` (the verdict table: one row per route, the R1–R18 mapping, and the two risks closed by a
+live measurement).
 
 ## Licence
 

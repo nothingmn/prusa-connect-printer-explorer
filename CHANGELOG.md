@@ -14,8 +14,9 @@ top, and `version:` in `module.yaml` is the newest released heading below it.
 
 The first release of the module: it indexes the files on the printers you can see and
 serves them as a grid, a printer list and one printer's live view, and it starts a
-print behind a confirmation. **Nothing below is tagged yet** — the release is cut after
-the review, and the page under `ui/` is the one piece still missing.
+print behind a confirmation. The browser bundle is in the tree and the host serves it.
+**Nothing here is tagged yet** — the release is cut after `docs/audit.md` and the
+acceptance run, and the tag is the operator's to make.
 
 ### Added
 
@@ -74,13 +75,38 @@ the review, and the page under `ui/` is the one piece still missing.
   enrichment queue beside it, the enabled set where absence means enabled, the two
   name lists, one raw metadata document per file version, and one leftover download
   swept at every start.
+- The browser bundle: the two-pane Explorer and the file details page in Svelte 5
+  over `@prusa/connect-ui`, registered as the `files` page and served by the host at
+  `/api/v1/modules/{namespace}/ui/ui/index.js`. It is committed built, so what the
+  host serves is what the source compiles to.
 - CI and release: gofmt's list, build, vet, a cross-build of all four declared
   platforms before the tests, the tests uncached and under the race detector, the two
   egress ceilings, a release directory per platform, and a dry-run marketplace publish
   signed with a throwaway key.
 
-### Not yet in this tree
+### Fixed, found by the first live install
 
-- The page under `ui/`. The module installs, starts and serves every route without it,
-  as the manifest says; the sidebar entry arrives with the bundle.
-- No tag, no release, no marketplace submission.
+- **The module refused its own first start.** `enrich_from_prusalink` and
+  `enrich_gcode_full_read` are declared `bool` in the manifest and the host sends them
+  typed; the settings were held as text, so the start died with `cannot unmarshal bool
+  into Go struct field` and the instance sat `failed` while every test was green.
+- **The walk never left the level it started on.** A subfolder named by a listing was
+  discarded instead of queued, so a pass read the mount's own level and stopped: a
+  tree of 341 folders indexed one folder and no files.
+- **The spacing rule ate the folder it had just queued.** The queue was popped before
+  the one-second spacing question, so a turn inside the window discarded the mount it
+  had just been handed, and a fresh install could index nothing at all.
+- **A pass could be held open by the host's own file announcements** while `/files`
+  said `building` over a complete index; a frame naming a folder this pass has already
+  read is read by the pass that follows, and a pass with nothing left to read ends.
+- **A whole-file read that cannot finish was asked for three times**, re-downloading
+  the same file from the beginning each time and starving the walk; a full read the
+  printer cannot deliver inside the client's deadline is now answered on the first ask.
+- **The device-state capture is a real capture.** The shipped table was a
+  transcription of six states; the live core's vocabulary holds ten, and `STOPPED`
+  accepts a print start, which the transcription would have refused.
+
+### Not yet done
+
+- No tag, no GitHub release, no marketplace submission. Three of the four version
+  strings agree in the tree; the tag is cut by the operator after `docs/audit.md`.
