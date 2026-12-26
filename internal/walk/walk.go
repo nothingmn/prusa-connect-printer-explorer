@@ -430,6 +430,11 @@ func (s *Scheduler) QueueFolder(printerID, folder string) {
 		return
 	}
 
+	// The frame names the folder, and the folder is the whole of what this module reads next: a
+	// log that says which one arrived is the difference between "the walk is quiet" and "the same
+	// folder changed twenty times because reading it changed it".
+	s.logf("printer=%s: folder %q changed on the printer, so it is queued for a read", printerID, folder)
+
 	s.nudge(signal{printerID: printerID, folder: folder})
 }
 
@@ -814,7 +819,6 @@ func (s *Scheduler) applyRoot(ctx context.Context, work *printerWork, listing de
 	work.rooted = true
 	work.mount = mount
 
-	changed := work.doc.Storage != index.StorageMounted || work.doc.Connection != index.ConnectionConnected
 	work.doc.Storage = index.StorageMounted
 	work.doc.Connection = index.ConnectionConnected
 	work.doc.Walk = index.WalkState{State: index.WalkWalking, Last: s.now().UTC()}
@@ -828,11 +832,16 @@ func (s *Scheduler) applyRoot(ctx context.Context, work *printerWork, listing de
 	work.attempts = 0
 	work.backoff = 0
 	work.nextTry = time.Time{}
+
+	queued := len(work.queue)
+
 	s.mu.Unlock()
 
-	if changed {
-		s.logf("printer=%s: reading storage %s", work.id, mount)
-	}
+	// One line per pass, not per folder: what the walk is doing is a transition, and a start nobody
+	// can see in the log is a walk nobody can diagnose. This line is what says the mount was found
+	// and how much of the tree this pass has queued — the figure that goes up while a pass descends
+	// and stays at zero when a pass has nothing to read.
+	s.logf("printer=%s: pass over storage %s, %d folder(s) queued", work.id, mount, queued)
 
 	s.publish(work, false)
 	s.saveWalk(work)
