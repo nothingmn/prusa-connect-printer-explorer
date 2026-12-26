@@ -1,0 +1,82 @@
+/* The module's page, drawn inside Prusa Connect's own page.
+ *
+ * The host loads the theme once and a module's markup reads it, so every colour here is a host
+ * token read at the use site (`var(--card)`, never `#1B1B1D`), with a fallback so the page is
+ * still legible if a token a future host renames. The fallbacks are the light theme's values;
+ * they never override the host, they only stand in for a token that is not there.
+ *
+ * `moduleBuild()` folds this file and every component's `<style>` into the one entry the host
+ * serves, and scopes the whole of it to this module's own markup, so the class names below
+ * cannot reach the host's page and the host's cannot reach ours.
+ */
+
+.prusa-explorer {
+	--pe-line: var(--border, #dee1e7);
+	--pe-line-strong: var(--input, #8b8f9a);
+	--pe-ink: var(--foreground, #202127);
+	--pe-quiet: var(--muted-foreground, #767b87);
+	--pe-off: var(--disabled-foreground, #b8bcc4);
+	--pe-panel: var(--card, #ffffff);
+	--pe-canvas: var(--background, #ffffff);
+	--pe-sunken: var(--muted, #f6f7f9);
+	--pe-hover: var(--accent, #edeef1);
+	--pe-accent: var(--primary, #f73900);
+	--pe-accent-ink: var(--primary-foreground, #ffffff);
+	--pe-focus: var(--ring, #f73900);
+	--pe-mono: var(--font-mono, ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace);
+
+	box-sizing: border-box;
+	color: var(--pe-ink);
+	font-family: var(--font-sans, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif);
+	font-size: 14px;
+	line-height: 1.45;
+}
+
+.prusa-explorer *,
+.prusa-explorer *::before,
+.prusa-explorer *::after {
+	box-sizing: inherit;
+}
+
+/* Focus is always visible, and it is never the only signal of anything (NFR-11). */
+.prusa-explorer :focus-visible {
+	outline: 2px solid var(--pe-focus);
+	outline-offset: 2px;
+}
+
+.pe-mono {
+	font-family: var(--pe-mono);
+	font-variant-ligatures: none;
+}
+
+.pe-quiet {
+	color: var(--pe-quiet);
+}
+
+/* A value the module does not have is an em dash with the reason in its title. */
+.pe-absent {
+	color: var(--pe-quiet);
+	font-style: italic;
+}
+
+/* One line that is a note rather than a control: the grid's stick-out and not-answering lines. */
+.pe-note {
+	margin: 0 0 8px;
+	padding: 8px 12px;
+	border: 1px solid var(--pe-line);
+	border-radius: 6px;
+	background: var(--pe-sunken);
+	color: var(--pe-ink);
+}
+
+.pe-visually-hidden {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	margin: -1px;
+	padding: 0;
+	overflow: hidden;
+	clip-path: inset(50%);
+	white-space: nowrap;
+	border: 0;
+}

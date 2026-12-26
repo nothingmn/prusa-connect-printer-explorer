@@ -8,10 +8,16 @@
 # committed.
 /.core
 
-# The browser bundle's own build, made again from the files beside it. `dist/`
-# above is the release an install reads on the host; this is Vite's, inside the
-# bundle's project, and it never travels.
-/ui/dist/
+# The browser bundle's build, committed beside its source. The marketplace builder makes it again
+# from the same files (`cd ui && pnpm install --frozen-lockfile && pnpm run build`) and the two
+# trees compare byte for byte, so what sits in the tree is provably what the source produces, and
+# a reviewer can read the file the host serves without building it. `dist/` above stays ignored:
+# that is the release an install reads, and it is assembled rather than committed.
+#
+# pnpm's store lands here when a build runs with a temporary HOME in a container, which is how a
+# machine with no Node builds this bundle.
+/.pnpm-store/
+/ui/.pnpm-store/
 
 /ui/node_modules/
 
