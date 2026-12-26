@@ -779,3 +779,46 @@ func TestOffReasonNeverStopsTheModule(t *testing.T) {
 		t.Fatal("an off worker blocked, and nothing about it may block a request")
 	}
 }
+
+// TestAFullReadThePrinterCannotFinishIsNotRetried is what the live instance showed: a 90 MB .gcode
+// the printer could not deliver inside the client's deadline was asked for three times, each ask
+// starting the download again, and every folder read of the walk waited behind it — the index fell
+// to three reads a minute while a megabyte of the same file crossed the wire each time.
+//
+// Three attempts exist for a file that was not there yet. A whole-file read that failed *because the
+// transfer did not finish* is answered on the first ask: the version is left unread, its page says
+// so, and the printer goes back to serving the walk.
+func TestAFullReadThePrinterCannotFinishIsNotRetried(t *testing.T) {
+	held, store, _, printer := worker(t, gcodeFile(4096))
+	held.opts.FullRead = true
+
+	// A body shorter than its declared length: the read ends with a copy error, which is how a
+	// printer that stops mid-file reaches this code.
+	printer.truncate = true
+
+	if !held.Tick(context.Background()) {
+		t.Fatal("the full read did not run")
+	}
+
+	after := printer.reads("/usb/whole.gcode")
+
+	if after != 1 {
+		t.Fatalf("the file was asked for %d times, want one: a failed transfer is not retried", after)
+	}
+
+	doc, present := store.enrich[printerA]
+	if !present {
+		t.Fatal("the queue was not written")
+	}
+
+	if len(doc.Queue) != 1 || doc.Queue[0].Attempts < MaxAttempts {
+		t.Fatalf("the item carries %+v, want its attempts exhausted", doc.Queue)
+	}
+
+	// And the next turn does not pick it again.
+	held.Tick(context.Background())
+
+	if got := printer.reads("/usb/whole.gcode"); got != after {
+		t.Fatalf("the file was asked for %d times after a second turn, want %d", got, after)
+	}
+}

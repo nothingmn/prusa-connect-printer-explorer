@@ -543,6 +543,15 @@ func (w *Worker) perform(ctx context.Context, printerID string, record index.Fil
 		item.Attempts++
 		item.LastError = err.Error()
 
+		// A whole-file read the printer could not deliver inside the client's deadline is not tried
+		// again: the next ask starts the same download from the beginning. The live instance showed
+		// what three asks cost — one 90 MB .gcode re-downloaded a megabyte at a time, three times,
+		// while every folder read of the walk waited behind it on the same printer, which fell to
+		// three reads a minute. The version is left unread and its page says so.
+		if item.Kind == index.KindFull && errors.Is(err, prusalink.ErrOffline) {
+			item.Attempts = MaxAttempts
+		}
+
 		for at := range doc.Queue {
 			if doc.Queue[at].VersionKey == item.VersionKey {
 				doc.Queue[at] = item
