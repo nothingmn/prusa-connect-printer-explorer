@@ -606,7 +606,11 @@ func (s *Scheduler) apply(one signal) {
 
 	switch {
 	case one.whole:
+		// A full pass starts at the storage root again: the mount is read before any folder, so a
+		// stick that was swapped while this module was running is discovered rather than read
+		// through paths that no longer exist.
 		work.queue = queueAll(work.doc)
+		work.rooted = false
 		work.seen = map[string]bool{}
 		work.nextSweep = s.now().Add(SweepEvery)
 	case one.folder != "":
@@ -624,8 +628,20 @@ func (s *Scheduler) apply(one signal) {
 		}
 	default:
 		// A frame with no folder is the resync signal: re-read what this printer holds.
-		work.queue = queueAll(work.doc)
-		work.seen = map[string]bool{}
+		//
+		// It **adds** to the queue rather than replacing it. A resync frame arriving between the root
+		// read and the mount's own read used to wipe the mount the root had just queued, and the pass
+		// then ended with nothing but the folders that were already known — which, on a fresh
+		// install, is none. That is a walk that reports *index completed, 0 files* for ever while
+		// every route answers.
+		for _, folder := range queueAll(work.doc) {
+			if work.seen[folder] || contains(work.queue, folder) {
+				continue
+			}
+
+			work.queue = append(work.queue, folder)
+			work.seen[folder] = true
+		}
 	}
 }
 
@@ -935,6 +951,12 @@ func (s *Scheduler) replace(work *printerWork, folder string, listing deviceapi.
 
 	for _, entry := range listing.Items {
 		if entry.Folder {
+			// A subfolder is the next folder this pass reads: queueing it here is what makes the
+			// walk a depth-first walk of the whole tree rather than a read of the level it started
+			// on. The folder's own record is written when its listing arrives, so nothing claims to
+			// have been read before it has.
+			s.queueChild(work, entry.Path)
+
 			continue
 		}
 
@@ -978,6 +1000,30 @@ func (s *Scheduler) replace(work *printerWork, folder string, listing deviceapi.
 		Attempts: 1,
 	}
 	s.mu.Unlock()
+}
+
+// queueChild adds one subfolder a listing named to the front of this pass's queue, so the walk
+// descends as it goes rather than sweeping one level at a time.
+//
+// `seen` is what keeps it honest: a folder is queued once per pass, so a listing that names the
+// same folder twice, or a stick whose paths point at each other, cannot spin the walk for ever.
+// The name is stored the way every other path in the index is — no leading slash — because the
+// folder a record reports and the folder a listing is asked for have to be the same string.
+func (s *Scheduler) queueChild(work *printerWork, path string) {
+	child := strings.TrimPrefix(strings.TrimSpace(path), "/")
+	if child == "" {
+		return
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if work.seen[child] || contains(work.queue, child) {
+		return
+	}
+
+	work.queue = append([]string{child}, work.queue...)
+	work.seen[child] = true
 }
 
 // recordOf builds one file record from one listing entry.

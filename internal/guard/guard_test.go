@@ -154,12 +154,34 @@ func TestNoneAcceptsNothing(t *testing.T) {
 
 // TestStatesAccepting names the states the capture lets a print start from, which is what a log line
 // and a document say instead of "the printer refused".
+//
+// The set is **data**: the live capture of this core's vocabulary answers IDLE, READY, FINISHED and
+// STOPPED, and the earlier transcription held two of those. So the test asserts the rule that must
+// hold whatever the table says — a machine at rest offers a start, a machine in the middle of a job
+// does not — rather than counting the rows, which would make every firmware that adds a resting state
+// a red gate and a captured table a thing nobody dares refresh.
 func TestStatesAccepting(t *testing.T) {
 	held := mustLoad(t)
 
-	states := held.StatesAccepting("xbuddy", string(Verb))
-	if len(states) != 2 {
-		t.Fatalf("the capture accepts start_print in %v, want the two resting states", states)
+	accepting := map[string]bool{}
+	for _, state := range held.StatesAccepting("xbuddy", string(Verb)) {
+		accepting[state] = true
+	}
+
+	if len(accepting) == 0 {
+		t.Fatal("the capture lets no state start a print, so the button can never work")
+	}
+
+	for _, resting := range []string{"IDLE", "FINISHED"} {
+		if !accepting[resting] {
+			t.Errorf("%s does not accept start_print, and an MK4 at rest reports FINISHED", resting)
+		}
+	}
+
+	for _, busy := range []string{"PRINTING", "PAUSED", "BUSY", "ATTENTION"} {
+		if accepting[busy] {
+			t.Errorf("%s accepts start_print, and a printer in that state is not offering a start", busy)
+		}
 	}
 }
 
