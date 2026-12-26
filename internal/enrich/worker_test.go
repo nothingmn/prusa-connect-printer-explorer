@@ -822,3 +822,36 @@ func TestAFullReadThePrinterCannotFinishIsNotRetried(t *testing.T) {
 		t.Fatalf("the file was asked for %d times after a second turn, want %d", got, after)
 	}
 }
+
+// TestAHeadReadFilesItsDocumentUnderTheRecordsVersion is the defect that made every head read
+// invisible, and the reason every file's page said the settings had not been read.
+//
+// The store keys a raw document by the version it was read from, and the walk prunes the documents
+// whose key the index does not know. The reader wrote the document with no version at all: the first
+// ask was refused (`store: a raw document names no version`) and, in a build that accepted it, the
+// document would have been filed under a key the index never holds — deleted at the next finished
+// pass, with nothing on the page to say a read had ever happened. The live instance answered
+// `raw_documents: 1142`, 914,804 bytes over the wire, and an empty `meta/` directory.
+func TestAHeadReadFilesItsDocumentUnderTheRecordsVersion(t *testing.T) {
+	held, store, _, _ := worker(t, bgcode(591))
+	held.opts.FullRead = false
+
+	if !held.Tick(context.Background()) {
+		t.Fatal("the head read did not run")
+	}
+
+	doc, present := store.docs[printerA+"|usb/part.bgcode"]
+	if !present {
+		t.Fatal("no raw document was written: the read is invisible to the store and to the page")
+	}
+
+	file := bgcode(591)
+
+	if want := index.Version(file); doc.Version != want {
+		t.Fatalf("the document carries version %q, want the record's %q", doc.Version, want)
+	}
+
+	if got := index.VersionKeyOfVersion(doc.Version); got != index.VersionKey(file) {
+		t.Fatalf("the document is filed under %q, and the index prunes by %q", got, index.VersionKey(file))
+	}
+}

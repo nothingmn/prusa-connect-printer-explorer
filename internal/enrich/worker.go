@@ -620,10 +620,10 @@ func (w *Worker) read(
 
 	switch item.Kind {
 	case index.KindHead:
-		raw, bytes, err = w.client.Head(ctx, record.Path, record.SizeBytes)
+		raw, bytes, err = w.client.Head(ctx, record.Path, record.SizeBytes, index.Version(record))
 		state = index.ConfigHead
 	case index.KindFull:
-		raw, bytes, err = w.full(ctx, record.Path, record.SizeBytes)
+		raw, bytes, err = w.full(ctx, record.Path, record.SizeBytes, index.Version(record))
 		state = index.ConfigFull
 	default:
 		return index.ConfigNone, 0, nil, nil, nil, fmt.Errorf("enrich: %q is not a read this worker makes", item.Kind)
@@ -653,7 +653,7 @@ func (w *Worker) read(
 
 // full makes the whole-file read, which needs the one temporary file: created here, and
 // removed on every path — success, a parse error, a truncated read, a cancelled context.
-func (w *Worker) full(ctx context.Context, filePath string, size int64) (gcode.RawDocument, int64, error) {
+func (w *Worker) full(ctx context.Context, filePath string, size int64, version string) (gcode.RawDocument, int64, error) {
 	temp, err := w.store.NewTempFile()
 	if err != nil {
 		return gcode.RawDocument{}, 0, err
@@ -678,7 +678,7 @@ func (w *Worker) full(ctx context.Context, filePath string, size int64) (gcode.R
 		}
 	}
 
-	raw, written, err := w.client.Full(ctx, filePath, size, temp)
+	raw, written, err := w.client.Full(ctx, filePath, size, temp, version)
 	if err != nil {
 		return gcode.RawDocument{}, written, err
 	}

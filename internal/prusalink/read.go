@@ -42,7 +42,7 @@ const (
 // of what has arrived yields keys, so the read costs the printer about 64 KiB of a file that
 // may be 150 MB. The returned document carries no SHA-256 and no tools: those need the whole
 // file, and this read never sees it.
-func (c *Client) Head(ctx context.Context, filePath string, size int64) (gcode.RawDocument, int64, error) {
+func (c *Client) Head(ctx context.Context, filePath string, size int64, version string) (gcode.RawDocument, int64, error) {
 	uri, err := readPath(filePath)
 	if err != nil {
 		return gcode.RawDocument{}, 0, err
@@ -75,6 +75,11 @@ func (c *Client) Head(ctx context.Context, filePath string, size int64) (gcode.R
 				document.Path = filePath
 				document.Source = gcode.SourceHead
 				document.ReadBytes = int64(len(body))
+				// The version is the record's own, not a hash of what this read saw: the store
+				// keys a raw document by it, and a document filed under a key the index does not
+				// know is deleted by the next finished pass — which is what happened to every head
+				// read this module made before the version was carried.
+				document.Version = version
 
 				return document, int64(len(body)), nil
 			}
@@ -136,7 +141,7 @@ func parseHead(body []byte) (gcode.RawDocument, bool) {
 // first HeadWindow bytes read from **disk**, which costs the printer nothing and is what puts
 // the generator line and the thumbnail blocks in the document. A file under two mebibytes is
 // read once, whole.
-func (c *Client) Full(ctx context.Context, filePath string, size int64, dst *os.File) (gcode.RawDocument, int64, error) {
+func (c *Client) Full(ctx context.Context, filePath string, size int64, dst *os.File, version string) (gcode.RawDocument, int64, error) {
 	uri, err := readPath(filePath)
 	if err != nil {
 		return gcode.RawDocument{}, 0, err
@@ -183,6 +188,8 @@ func (c *Client) Full(ctx context.Context, filePath string, size int64, dst *os.
 	document.Path = filePath
 	document.Source = gcode.SourceFile
 	document.ReadBytes = written
+	// The record's own version, so the document is filed under the key the index knows.
+	document.Version = version
 
 	sum := hex.EncodeToString(digest.Sum(nil))
 	document.SHA256 = &sum

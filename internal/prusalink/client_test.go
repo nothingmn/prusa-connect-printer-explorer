@@ -193,7 +193,7 @@ func TestRedirectRefused(t *testing.T) {
 
 	client := at(t, first)
 
-	_, _, err := client.Head(context.Background(), "usb/part.bgcode", 1024)
+	_, _, err := client.Head(context.Background(), "usb/part.bgcode", 1024, "usb/part.bgcode\u00001024\u0000x")
 	if err == nil {
 		t.Fatal("a redirect was followed")
 	}
@@ -364,7 +364,7 @@ func TestHeadReadStopsAtBlock(t *testing.T) {
 
 			client := at(t, server)
 
-			document, read, err := client.Head(context.Background(), "usb/part.bgcode", int64(len(body)))
+			document, read, err := client.Head(context.Background(), "usb/part.bgcode", int64(len(body)), "v1")
 			if err != nil {
 				t.Fatalf("the head read failed: %v", err)
 			}
@@ -413,7 +413,7 @@ func TestFullReadKeepsTheGeneratorLine(t *testing.T) {
 	}
 	defer temp.Close()
 
-	document, written, err := client.Full(context.Background(), "usb/x.gcode", int64(len(body)), temp)
+	document, written, err := client.Full(context.Background(), "usb/x.gcode", int64(len(body)), temp, "v1")
 	if err != nil {
 		t.Fatalf("the full read failed: %v", err)
 	}
