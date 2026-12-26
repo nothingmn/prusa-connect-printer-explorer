@@ -22,25 +22,45 @@ func TestFreeBytesAnswersTheVolume(t *testing.T) {
 	}
 }
 
-// TestRefusesWithoutTwiceTheSpace is NFR-14's rule through the build-tagged freeBytes, so
-// the same test runs against statfs here and against GetDiskFreeSpaceEx in the Windows
-// cross-build.
+// TestRefusesWithoutTwiceTheSpace is NFR-14's rule, on fixed figures so the answer does
+// not depend on what else is writing to the volume this suite runs on.
 func TestRefusesWithoutTwiceTheSpace(t *testing.T) {
+	t.Parallel()
+
+	free := int64(1_000_000)
+
+	if !fitsInRoom(free, free/2) {
+		t.Fatalf("a file of half the free space (%d of %d) was refused", free/2, free)
+	}
+
+	if fitsInRoom(free, free) {
+		t.Fatalf("a file of the whole free space (%d of %d) was accepted, and the rule is twice its size", free, free)
+	}
+
+	if !fitsInRoom(free, 0) {
+		t.Fatal("a zero-length file was refused room on a volume with room")
+	}
+
+	if fitsInRoom(0, 1) {
+		t.Fatal("a one-byte file was accepted on a full volume")
+	}
+
+	if fitsInRoom(free, free/2+1) {
+		t.Fatalf("a file one byte over half the free space was accepted on %d free", free)
+	}
+}
+
+// TestHasRoomAnswersOnARealVolume is the wired path: the platform's own freeBytes, one
+// live read, and a size no volume this could run on would refuse. The boundary above is
+// arithmetic on fixed numbers because a live read is answerable only for the instant it
+// is taken.
+func TestHasRoomAnswersOnARealVolume(t *testing.T) {
 	t.Parallel()
 
 	dir := t.TempDir()
 
-	free, err := freeBytes(dir)
-	if err != nil {
-		t.Fatalf("read the free space: %v", err)
-	}
-
-	if ok, err := hasRoom(dir, free/2); err != nil || !ok {
-		t.Fatalf("a file of half the free space was refused: %v %v", ok, err)
-	}
-
-	if ok, err := hasRoom(dir, free); err != nil || ok {
-		t.Fatalf("a file of the whole free space was accepted, and the rule is twice its size: %v %v", ok, err)
+	if ok, err := hasRoom(dir, 1); err != nil || !ok {
+		t.Fatalf("one byte was refused room on %s: %v %v", dir, ok, err)
 	}
 
 	if _, err := hasRoom(dir, -1); err == nil {

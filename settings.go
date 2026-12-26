@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 
@@ -22,12 +24,16 @@ const (
 // key by key, and sends the result on plugin.configure. A key this struct does not
 // carry refuses the start, so a typo is found before a request is.
 //
-// Every field is text because that is what the manifest's `default` is and what the
-// host sends: a `bool` or an `int` in module.yaml must carry a quoted default, so a
-// bool reaches this process as "true" and a number as "500". Parsing them here is
-// what lets a bad value fall back to the default with a log line instead of becoming
-// a zero nobody can see. The PrusaLink password is a secret option: it is read into
-// memory, never written to the module's store, never logged and never rendered.
+// Every field is text because text is the shape this code reasons in: a `bool` or an
+// `int` in module.yaml carries a quoted default, so a value is `"true"` or `"500"` in
+// the operator's block, and parsing it here is what lets a bad value fall back to the
+// default with a log line instead of becoming a zero nobody can see. The host does
+// **not** send text, though: it sends the settings typed, so a `bool` option arrives as
+// `true` and an `int` as `500`, and a plain string field refuses that payload at the
+// start with `cannot unmarshal bool into Go struct field`. UnmarshalJSON below reads
+// either shape into the same text. The PrusaLink password is a secret option: it is
+// read into memory, never written to the module's store, never logged and never
+// rendered.
 type Settings struct {
 	// Printer is the one printer to index, by device id, or empty for every printer
 	// the operator can see and has switched on.
@@ -45,6 +51,69 @@ type Settings struct {
 	EnrichGcodeFullRead string `json:"enrich_gcode_full_read"`
 	// EnrichGcodeDailyMB is the daily transfer budget per printer per day.
 	EnrichGcodeDailyMB string `json:"enrich_gcode_daily_mb"`
+}
+
+// UnmarshalJSON reads the settings block the host sends, whichever shape each value
+// arrives in.
+//
+// The manifest declares `enrich_from_prusalink` and `enrich_gcode_full_read` as `bool`
+// and `enrich_gcode_daily_mb` as `int`, so the host hands them over typed: a JSON
+// `true`, a JSON `500`. A plain string field refuses that payload and the whole start
+// dies — the host reports `RESOURCE_PLUGIN_SETTINGS: the module refused the settings
+// it was given` and the instance sits `failed` while every test is green, because no
+// test in this tree had ever fed the struct a typed payload. Text is accepted too: it
+// is what the operator's own config block may hold and what the tests write.
+func (s *Settings) UnmarshalJSON(data []byte) error {
+	var block map[string]json.RawMessage
+	if err := json.Unmarshal(data, &block); err != nil {
+		return err
+	}
+
+	for key, into := range map[string]*string{
+		"printer":                &s.Printer,
+		"prusalink_url":          &s.PrusaLinkURL,
+		"prusalink_user":         &s.PrusaLinkUser,
+		"prusalink_password":     &s.PrusaLinkPassword,
+		"enrich_from_prusalink":  &s.EnrichFromPrusaLink,
+		"enrich_gcode_full_read": &s.EnrichGcodeFullRead,
+		"enrich_gcode_daily_mb":  &s.EnrichGcodeDailyMB,
+	} {
+		value, held := block[key]
+		if !held || string(value) == "null" {
+			continue
+		}
+
+		text, err := settingText(value)
+		if err != nil {
+			return fmt.Errorf("setting %s: %w", key, err)
+		}
+
+		*into = text
+	}
+
+	return nil
+}
+
+// settingText renders one JSON value as the text a setting is held in: a string as
+// itself, a bool as "true" or "false", a number as its digits. Anything else — an
+// object, an array — is refused, because it is not a value any option type declares.
+func settingText(value json.RawMessage) (string, error) {
+	var text string
+	if err := json.Unmarshal(value, &text); err == nil {
+		return text, nil
+	}
+
+	var flag bool
+	if err := json.Unmarshal(value, &flag); err == nil {
+		return strconv.FormatBool(flag), nil
+	}
+
+	var number json.Number
+	if err := json.Unmarshal(value, &number); err == nil {
+		return number.String(), nil
+	}
+
+	return "", fmt.Errorf("%s is not text, a bool or a number", string(value))
 }
 
 // withDefaults trims what a person typed and fills in what they left out.

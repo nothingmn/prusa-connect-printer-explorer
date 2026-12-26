@@ -28,5 +28,19 @@ func hasRoom(dir string, size int64) (bool, error) {
 		return false, fmt.Errorf("enrich: read the free space of %s: %w", dir, err)
 	}
 
-	return free >= size*RoomFactor, nil
+	return fitsInRoom(free, size), nil
+}
+
+// fitsInRoom is the rule itself, as arithmetic on two figures: the room a volume has
+// reported, and the size of the file that would be written into it.
+//
+// It is a function of its arguments rather than a second statfs call so that the rule
+// can be tested on fixed numbers. A test that asked a live volume for its free space
+// and then asked again was asserting on a moving answer — the volume this suite runs on
+// carries other writers, so a few kilobytes arriving between the two reads turned the
+// half-the-free-space case into a refusal and reddened the gate at random. The
+// comparison is written as a division so that an absurd size cannot overflow the
+// multiplication.
+func fitsInRoom(free, size int64) bool {
+	return size <= free/RoomFactor
 }
