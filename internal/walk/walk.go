@@ -165,6 +165,14 @@ type printerWork struct {
 	// settle, which is what lets a print's changes land without a read during the print.
 	dirty map[string]bool
 
+	// again is a folder a file event named that this pass has **already read**. Reading it a
+	// second time in the same pass adds nothing — the rows we hold came from a read newer than the
+	// announcement — and a host that announces every folder it walks itself would otherwise keep
+	// one pass open for ever: the live install reached all 341 folders and 1,248 files and still
+	// said `building` twenty minutes later, because each announcement re-queued a folder it had
+	// just read. These are read by the pass that follows.
+	again map[string]bool
+
 	// waiting is a folder whose read answered empty: it is retried after EmptyRetryAfter,
 	// up to EmptyAttempts times, and then queued for the next pass.
 	waiting *deferred
@@ -303,6 +311,7 @@ func (s *Scheduler) add(printerID string) error {
 		queue:     []string{},
 		seen:      map[string]bool{},
 		dirty:     map[string]bool{},
+		again:     map[string]bool{},
 		storage:   index.StorageMounted,
 		nextSweep: now.Add(SweepEvery),
 	}
@@ -617,10 +626,29 @@ func (s *Scheduler) apply(one signal) {
 		work.queue = queueAll(work.doc)
 		work.rooted = false
 		work.seen = map[string]bool{}
+		work.again = map[string]bool{}
 		work.nextSweep = s.now().Add(SweepEvery)
 	case one.folder != "":
 		if work.printing {
 			work.dirty[one.folder] = true
+
+			return
+		}
+
+		// A pass is over when its queue is empty, so an announcement arriving then opens the next
+		// one: `seen` belongs to the pass and is cleared with it.
+		if len(work.queue) == 0 {
+			work.seen = map[string]bool{}
+		}
+
+		// A folder this pass has already read is not read twice in it. The announcement names a
+		// change the read that produced our rows is newer than, and a host that announces every
+		// folder of its own walk would otherwise keep this pass open indefinitely: the live install
+		// reached all 341 folders and 1,248 files and still said `building` twenty minutes later,
+		// because each announcement re-queued a folder it had just read. It is read by the pass that
+		// follows, which starts the moment this one ends.
+		if work.seen[one.folder] {
+			work.again[one.folder] = true
 
 			return
 		}
@@ -829,6 +857,7 @@ func (s *Scheduler) applyRoot(ctx context.Context, work *printerWork, listing de
 	work.doc.Walk = index.WalkState{State: index.WalkWalking, Last: s.now().UTC()}
 	work.queue = queuePass(work.doc, mount)
 	work.seen = map[string]bool{}
+	work.again = map[string]bool{}
 
 	for _, folder := range work.queue {
 		work.seen[folder] = true
@@ -920,6 +949,27 @@ func (s *Scheduler) finishPass(work *printerWork) {
 	for at := range work.doc.Files {
 		record := work.doc.Files[at]
 		versions[index.VersionKey(record)] = true
+	}
+
+	// The folders a file event named while this pass was reading them are the next pass's work, and
+	// that pass starts as soon as this one returns: the announcement is honoured, and it cannot hold
+	// this pass open.
+	deferred := make([]string, 0, len(work.again))
+	for folder := range work.again {
+		deferred = append(deferred, folder)
+	}
+
+	sort.Strings(deferred)
+
+	if len(deferred) > 0 {
+		work.queue = deferred
+		work.seen = map[string]bool{}
+
+		for _, folder := range deferred {
+			work.seen[folder] = true
+		}
+
+		work.again = map[string]bool{}
 	}
 
 	work.doc.CompletedAt = s.now().UTC()
