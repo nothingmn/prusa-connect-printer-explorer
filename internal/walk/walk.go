@@ -696,15 +696,20 @@ func (s *Scheduler) take() (job, time.Duration, bool) {
 			continue
 		}
 
-		one, ok := nextFolder(work)
-		if !ok {
-			s.sweepIfDue(work, now)
+		// The spacing rule is asked **before** the queue is read, because nextFolder pops: a turn
+		// that looks at the head of the queue and then declines to run it throws that folder away
+		// for the rest of the pass. The head is the mount itself right after a root read — the
+		// spacing clock is a fraction of a second old at that moment — so the folder thrown away was
+		// always the mount, and a pass on a fresh install ended having read nothing at all.
+		if !spaced {
+			consider(Spacing - now.Sub(s.lastReq))
 
 			continue
 		}
 
-		if !spaced {
-			consider(Spacing - now.Sub(s.lastReq))
+		one, ok := nextFolder(work)
+		if !ok {
+			s.sweepIfDue(work, now)
 
 			continue
 		}
