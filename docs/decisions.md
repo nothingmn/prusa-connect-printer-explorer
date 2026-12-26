@@ -14,6 +14,15 @@ the enrichment split (`OQ-4`), the per-file budget ceiling (`OQ-9`), and both op
 the finding offered alternatives and one was chosen; the choice is in the row. Nothing is deferred and
 nothing is rejected.
 
+## Programme-manager corrections
+
+Where a document disagreed with the SDK rather than with itself, the programme manager corrected it after
+the review. Each row is one correction and the documents are edited to it.
+
+| ID | Status | Correction |
+| --- | --- | --- |
+| PMC-01 | applied | The manifest's `events` key names **the endpoints a module publishes on**, not what it listens to (`sdk/manifest/manifest.go`: *"the endpoints the module publishes on"*). This module publishes no events, so the key is **absent**. The device events of FR-64 — `device.files.changed`, `device.storages.changed`, `device.job.started`, `device.job.settled` — are read through `bus.subscribe`, which takes the `observe` permission and needs no manifest declaration. The text that named them in the manifest `events` list was wrong and would have been a false declaration at install. Corrected in FR-64, MR-4, MR-17, OQ-3 and rows REV-14 and REV-17. |
+
 ## Review findings
 
 | ID | Status | Decision |
@@ -31,10 +40,10 @@ nothing is rejected.
 | REV-11 | accepted ⚑ | Thumbnail presence is decided by the browser's own image request (404 or load failure draws the placeholder); the module probes nothing during indexing or inside a request; `has_thumbnail` is a cached hint; NFR-4 becomes the browser's 25-per-page-view budget; NFR-3 is unchanged. |
 | REV-12 | decided (b) ⚑ | The module serves the preview from its own `GET /thumbnail?path=`, checks the caller may view that printer, fetches the image from the device route as the module (which holds the operate grant) and relays it — so a viewer sees it; no image bytes are stored and §7.1 and data-model §6/§13 say so. |
 | REV-13 | accepted | A read answered while the mount is absent is a **failure, never an empty folder**; `device.storages.changed` sets a stick-out state; the index is served unchanged and the screen says the stick is out; a completed read may remove rows only while the mount is present. |
-| REV-14 | accepted | Subscribe to `device.job.started` and `device.job.settled` on a durable, resumable cursor and refresh the history snapshot on settle; both events are named in FR-64 and in the manifest `events:` list. |
+| REV-14 | accepted, corrected by `PMC-01` | Subscribe to `device.job.started` and `device.job.settled` on a durable, resumable cursor and refresh the history snapshot on settle. Both are read through `bus.subscribe` under the `observe` permission and are named in FR-64; they are **not** in a manifest `events:` list, because that key is publication only and this module publishes nothing, so the key is absent. |
 | REV-15 | accepted | `/file` stays index-only; the live state line is a second call to `/printer-state`, one device read per details view, with its own failure text. |
 | REV-16 | accepted | One surface for the unmatched count: a fixed line in the Explorer's count area — `3 recorded prints have no file on the stick` — shown when `history_unmatched > 0`; the other two clauses are deleted. |
-| REV-17 | accepted | A manifest key-set line (`MR-17`): `permissions`, `checks`, `events`, `egress`, `openapi`, `ui`, `needs`, each traced to its call site. |
+| REV-17 | accepted | A manifest key-set line (`MR-17`): `permissions`, `checks`, `egress`, `openapi`, `ui`, `needs`, each traced to its call site — and **no `events` key**, since that key is publication only and this module publishes nothing (`PMC-01`). |
 | REV-18 | accepted | A file-change event arriving while a print runs marks the folder dirty; it is read after the job settles, and `refresh=true` is still never used during a print. |
 | REV-19 | accepted | The first-build line reports files found and folders read **so far**, never a denominator; the mock matches; AC-1 asserts 1,248/341 at completion only. |
 | REV-20 | accepted | A request reads an immutable snapshot, an update publishes atomically, and a page that no longer exists is clamped. |
