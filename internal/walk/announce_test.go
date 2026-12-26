@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/prusa3d/prusa-connect/sdk/deviceapi"
+
+	"github.com/nothingmn/prusa-connect-printer-explorer/internal/index"
 )
 
 // TestAPassEndsWhenTheHostKeepsAnnouncing is what the live instance did at 341 folders.
@@ -121,5 +123,41 @@ func TestTheFollowingPassReadsWhatWasAnnounced(t *testing.T) {
 
 	if len(held.devices.starts()) != reads+1 {
 		t.Fatal("the following pass did not read the announced folder")
+	}
+}
+
+// TestAPassWithNothingLeftToReadEnds is the other half of the same defect: a queue can empty without a
+// folder read completing, and the pass then has nothing left to end it. The live instance sat at
+// `walking` beside a complete index of 1,248 files while every caller was told the index was building.
+func TestAPassWithNothingLeftToReadEnds(t *testing.T) {
+	held := newScheduler(t, printerA)
+	held.mount(printerA, oneUSB())
+	held.devices.answer(printerA, "usb", fileAt("usb/TOP.GCO", "TOP.GCO", 10))
+
+	// The root read and the mount read complete a pass.
+	for step := 0; step < 2; step++ {
+		if !held.tick(t) {
+			t.Fatalf("step %d did nothing", step)
+		}
+	}
+
+	if held.snapshot(t, printerA).Walk.State != "idle" {
+		t.Fatal("the pass did not end")
+	}
+
+	// Now put the printer's document back into `walking` with nothing queued, which is the state the
+	// live instance was left in, and ask the loop for work.
+	held.mu.Lock()
+	work := held.printers[printerA]
+	work.doc.Walk = index.WalkState{State: index.WalkWalking}
+	work.queue = nil
+	held.mu.Unlock()
+
+	if held.tick(t) {
+		t.Fatal("a request was made with nothing queued")
+	}
+
+	if got := held.snapshot(t, printerA).Walk.State; got != "idle" {
+		t.Fatalf("walk state = %q, want idle: nothing left to read and the pass did not end", got)
 	}
 }

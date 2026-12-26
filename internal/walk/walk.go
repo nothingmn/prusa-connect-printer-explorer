@@ -575,9 +575,41 @@ func (s *Scheduler) Run(ctx context.Context) {
 			continue
 		}
 
+		s.finishIdlePasses()
+
 		if !s.sleep(ctx, wait) {
 			return
 		}
+	}
+}
+
+// finishIdlePasses ends any pass that has nothing left to read.
+//
+// A pass used to end only when a folder read completed with an empty queue behind it. A queue can
+// empty by other roads — the last announcement folded into the next pass, a resync, a storage event,
+// the finish of a pass that seeded the following one — and then nothing was left to complete the pass
+// with: the live instance sat at `walking` with a complete index of 1,248 files in 341 folders and no
+// work to do, while `/files` told every caller the index was still building.
+func (s *Scheduler) finishIdlePasses() {
+	s.mu.Lock()
+
+	idle := make([]*printerWork, 0, len(s.printers))
+
+	for _, work := range s.printers {
+		if !work.rooted || len(work.queue) > 0 || work.waiting != nil {
+			continue
+		}
+
+		if work.doc.Walk.State == index.WalkIdle {
+			continue
+		}
+
+		idle = append(idle, work)
+	}
+	s.mu.Unlock()
+
+	for _, work := range idle {
+		s.finishPass(work)
 	}
 }
 
@@ -588,6 +620,8 @@ func (s *Scheduler) Tick(ctx context.Context) bool {
 
 	one, _, ok := s.take()
 	if !ok {
+		s.finishIdlePasses()
+
 		return false
 	}
 
