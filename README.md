@@ -19,9 +19,10 @@ it, and serves a search-first grid over the whole fleet you can see.
 It is a finder, not a file manager. Its only write is one print-start command, behind a
 confirmation.
 
-**This tree is not a release yet.** The manifest, the routes and the readers are here; the walk,
-the enrichment worker and the page are the next wave, and every route answers a named refusal
-until they land. The changelog says the same thing in the same words.
+**This tree is not a release yet.** The manifest, the routes, the scheduler that walks the
+printers, the enrichment worker and the store are here; the page under `ui/` is the one piece
+still missing, and the module installs, starts and serves every route without it. The changelog
+says the same thing in the same words.
 
 ## Install
 
@@ -114,6 +115,10 @@ In the one writable directory the module's `needs.data` grant names:
   print history, one document per printer, each with its own schema version;
 - `printers/<device id>/enrich.json` — the deep-read queue, the day's spend and the versions
   already read, written by the enrichment worker alone;
+- `printers/<device id>/doc.json` — the scheduler's own record: its walk state and the next
+  daily sweep, kept apart so publishing a folder rewrites the index and not this;
+- `cursor.json` — where the host's event stream resumes from, so a restart resumes rather than
+  replaying a day of frames;
 - `printers/<device id>/meta/<version key>.json` — one raw metadata document per file version
   that has been read, loaded on demand and never resident;
 - `enabled.json`, `materials.json`, `printer-models.json` — which printers you switched on, and
@@ -138,7 +143,8 @@ and a copy left behind by an interruption is removed at the next start.
 
 The browser bundle under `ui/` — the two-pane Explorer and the file details page, Svelte 5 and
 `@prusa/connect-ui` — is **pending wave B** and is not in this tree. The module installs, starts
-and serves without it; the manifest's `ui:` block declares what the bundle will provide.
+and serves every route without it, which is why this is a missing page rather than a missing
+module; the manifest's `ui:` block declares what the bundle will provide.
 
 ## Building it locally, with no Go toolchain and no Node
 

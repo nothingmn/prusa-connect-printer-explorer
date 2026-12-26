@@ -1,0 +1,294 @@
+package prusalink
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+
+	"github.com/nothingmn/prusa-connect-printer-explorer/internal/gcode"
+)
+
+// The windows a read takes, in bytes (design §11.3, §12.1).
+const (
+	// HeadCap is the most a .bgcode head read pulls: 64 KiB, which is where every metadata
+	// block of a real file has ended — measured at byte 9,406 of 149,258 for one file and
+	// 42,257 of 43 MB for a print's own chain.
+	HeadCap = 64 << 10
+
+	// HeadChunk is how much a head read takes before it asks whether the block chain has
+	// already yielded what it wants. Eight kilobytes is the granularity of the early close,
+	// so a real file closes after about two chunks rather than after 64 KiB.
+	HeadChunk = 8 << 10
+
+	// HeadWindow is the first slice of a .gcode file the ASCII reader wants: the generator
+	// line and every thumbnail base64 block live there. It is read **from disk** after the
+	// stream, by rewinding the temporary file, so the printer is asked for the file once.
+	HeadWindow = 1 << 20
+
+	// TailWindow is the last slice of a .gcode file the ASCII reader wants: the statistics
+	// block, objects_info and the whole prusaslicer_config block.
+	TailWindow = 1 << 20
+)
+
+// Head reads the start of one .bgcode file and stops as soon as the block chain has yielded
+// the text metadata it carries.
+//
+// It reads at most HeadCap bytes whatever happens, and it closes the body the moment a parse
+// of what has arrived yields keys, so the read costs the printer about 64 KiB of a file that
+// may be 150 MB. The returned document carries no SHA-256 and no tools: those need the whole
+// file, and this read never sees it.
+func (c *Client) Head(ctx context.Context, filePath string, size int64) (gcode.RawDocument, int64, error) {
+	uri, err := readPath(filePath)
+	if err != nil {
+		return gcode.RawDocument{}, 0, err
+	}
+
+	response, err := c.get(ctx, uri)
+	if err != nil {
+		return gcode.RawDocument{}, 0, err
+	}
+
+	defer func() { _ = response.Body.Close() }()
+
+	body := make([]byte, 0, HeadCap)
+	chunk := make([]byte, HeadChunk)
+
+	for len(body) < HeadCap {
+		want := len(chunk)
+		if left := HeadCap - len(body); left < want {
+			want = left
+		}
+
+		read, readErr := response.Body.Read(chunk[:want])
+
+		if read > 0 {
+			body = append(body, chunk[:read]...)
+
+			if document, ok := parseHead(body); ok {
+				c.addBytes(int64(len(body)))
+
+				document.Path = filePath
+				document.Source = gcode.SourceHead
+				document.ReadBytes = int64(len(body))
+
+				return document, int64(len(body)), nil
+			}
+		}
+
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) {
+				break
+			}
+
+			c.note(readErr)
+
+			return gcode.RawDocument{}, int64(len(body)), fmt.Errorf("%w: %w", ErrOffline, readErr)
+		}
+	}
+
+	c.addBytes(int64(len(body)))
+
+	// The cap was reached, or the printer stopped early: the file is parsed as it stands and
+	// marked incomplete rather than presented as whole.
+	document, err := gcode.ReadBGCode(bytes.NewReader(body), int64(len(body)))
+	if err != nil {
+		c.note(err)
+
+		return gcode.RawDocument{}, int64(len(body)), fmt.Errorf("prusalink: read the metadata of %s: %w", filePath, err)
+	}
+
+	document.Path = filePath
+	document.Source = gcode.SourceHead
+	document.ReadBytes = int64(len(body))
+	document.Complete = false
+
+	return document, int64(len(body)), nil
+}
+
+// parseHead tries one parse of what has arrived, and answers whether the block chain has
+// already given everything it will give.
+func parseHead(body []byte) (gcode.RawDocument, bool) {
+	document, err := gcode.ReadBGCode(bytes.NewReader(body), int64(len(body)))
+	if err != nil {
+		return gcode.RawDocument{}, false
+	}
+
+	// The walker stops at the first G-code block, so a document with keys and no error is
+	// one whose metadata blocks have all been seen: there is nothing after them this reader
+	// wants.
+	if document.Keys() == 0 {
+		return gcode.RawDocument{}, false
+	}
+
+	return document, true
+}
+
+// Full streams one whole .gcode file once, into dst, and reads its metadata from the two
+// windows the ASCII reader wants.
+//
+// The transfer is one request. The tail window is kept in a ring buffer as the bytes pass and
+// the SHA-256 is computed on the same pass; afterwards the temporary file is rewound and its
+// first HeadWindow bytes read from **disk**, which costs the printer nothing and is what puts
+// the generator line and the thumbnail blocks in the document. A file under two mebibytes is
+// read once, whole.
+func (c *Client) Full(ctx context.Context, filePath string, size int64, dst *os.File) (gcode.RawDocument, int64, error) {
+	uri, err := readPath(filePath)
+	if err != nil {
+		return gcode.RawDocument{}, 0, err
+	}
+
+	response, err := c.get(ctx, uri)
+	if err != nil {
+		return gcode.RawDocument{}, 0, err
+	}
+
+	defer func() { _ = response.Body.Close() }()
+
+	held := newTail(TailWindow)
+	digest := sha256.New()
+	written, copyErr := io.Copy(io.MultiWriter(dst, digest, held), response.Body)
+
+	c.addBytes(written)
+
+	if copyErr != nil {
+		c.note(copyErr)
+
+		return gcode.RawDocument{}, written, fmt.Errorf("%w: %w", ErrOffline, copyErr)
+	}
+
+	if response.ContentLength > 0 && written != response.ContentLength {
+		err = fmt.Errorf("prusalink: %s answered %d bytes of the %d it declared", filePath, written, response.ContentLength)
+		c.note(err)
+
+		return gcode.RawDocument{}, written, err
+	}
+
+	head, err := headOf(dst, written)
+	if err != nil {
+		return gcode.RawDocument{}, written, err
+	}
+
+	document, err := gcode.ReadASCII(head, held.Bytes(), written)
+	if err != nil {
+		c.note(err)
+
+		return gcode.RawDocument{}, written, fmt.Errorf("prusalink: read the metadata of %s: %w", filePath, err)
+	}
+
+	document.Path = filePath
+	document.Source = gcode.SourceFile
+	document.ReadBytes = written
+
+	sum := hex.EncodeToString(digest.Sum(nil))
+	document.SHA256 = &sum
+
+	return document, written, nil
+}
+
+// headOf rewinds the temporary file and reads its first HeadWindow bytes.
+func headOf(dst *os.File, written int64) ([]byte, error) {
+	if written == 0 {
+		return nil, nil
+	}
+
+	if _, err := dst.Seek(0, io.SeekStart); err != nil {
+		return nil, fmt.Errorf("prusalink: rewind the temporary file: %w", err)
+	}
+
+	want := int64(HeadWindow)
+	if written < want {
+		want = written
+	}
+
+	head := make([]byte, want)
+
+	read, err := io.ReadFull(dst, head)
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("prusalink: read the head window: %w", err)
+	}
+
+	return head[:read], nil
+}
+
+// readPath is one storage-prefixed file path as the printer's own file read wants it.
+func readPath(filePath string) (string, error) {
+	storage, inside, err := StoragePath(filePath)
+	if err != nil {
+		return "", err
+	}
+
+	return "/" + escapePath(storage) + "/" + escapePath(inside), nil
+}
+
+// tail keeps the last n bytes of a stream in a ring, so a 690 MiB file costs one mebibyte of
+// memory rather than a copy of itself.
+type tail struct {
+	ring  []byte
+	at    int
+	full  bool
+	limit int
+}
+
+// newTail returns a ring holding at most limit bytes.
+func newTail(limit int) *tail {
+	return &tail{ring: make([]byte, 0, limit), limit: limit}
+}
+
+// Write appends, dropping whatever no longer fits in the window.
+//
+// It always answers the whole chunk: the ring is a window, and a window that refused a write would
+// be a stream that could not be read past its own length.
+func (t *tail) Write(chunk []byte) (int, error) {
+	written := len(chunk)
+
+	if written >= t.limit {
+		t.ring = append(t.ring[:0], chunk[written-t.limit:]...)
+		t.full = true
+		t.at = 0
+
+		return written, nil
+	}
+
+	if room := t.limit - len(t.ring); room > 0 {
+		take := min(room, written)
+
+		t.ring = append(t.ring, chunk[:take]...)
+		chunk = chunk[take:]
+	}
+
+	if len(chunk) > 0 {
+		// The ring is full: the oldest bytes are overwritten from the front.
+		t.full = true
+
+		if t.at >= len(t.ring) {
+			t.at = 0
+		}
+
+		copied := copy(t.ring[t.at:], chunk)
+		if copied < len(chunk) {
+			copy(t.ring, chunk[copied:])
+		}
+
+		t.at = (t.at + len(chunk)) % len(t.ring)
+	}
+
+	return written, nil
+}
+
+// Bytes answers the window in stream order.
+func (t *tail) Bytes() []byte {
+	if !t.full {
+		return t.ring
+	}
+
+	out := make([]byte, 0, len(t.ring))
+	out = append(out, t.ring[t.at:]...)
+	out = append(out, t.ring[:t.at]...)
+
+	return out
+}

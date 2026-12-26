@@ -115,6 +115,11 @@ type EnrichState struct {
 	SpentToday map[string]int64 `json:"spent_today"`
 	Completed  []string         `json:"completed"`
 	Off        string           `json:"off_reason,omitempty"`
+	// Skipped is the versions no read will ever touch, keyed by version key, with the
+	// sentence the file's own page shows. A file larger than a whole day's budget is the
+	// only thing that lands here (FR-83): it is not a failure and it is not retried, so it
+	// is neither the queue nor the completed list.
+	Skipped map[string]string `json:"skipped,omitempty"`
 }
 
 // EnrichDocument is printers/<id>/enrich.json: EnrichState plus its own schema
@@ -256,6 +261,7 @@ func NewEnrichDocument() EnrichDocument {
 			Queue:      []EnrichItem{},
 			SpentToday: map[string]int64{},
 			Completed:  []string{},
+			Skipped:    map[string]string{},
 		},
 	}
 }

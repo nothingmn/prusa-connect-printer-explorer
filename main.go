@@ -1,16 +1,15 @@
-// Command prusa-connect-printer-explorer is a Prusa Connect module that indexes
-// the files on the printers' own USB sticks and serves a search-first page over
-// them: find a file by part of its name, narrow by material or by when it was
-// printed, read the settings it was sliced with, and start a print.
+// Command prusa-connect-printer-explorer is a Prusa Connect module that indexes the files on the
+// printers' own USB sticks and serves a search-first page over them: find a file by part of its
+// name, narrow by material or by when it was printed, read the settings it was sliced with, and
+// start a print.
 //
 // # What it is
 //
-// One process, kind sink, contract 1. It holds one in-memory index per enabled
-// printer, built by one background scheduler that walks that printer's storage
-// through the host's own device surface, and it serves a Svelte bundle from the
-// host as a page in the sidebar. It starts with nothing configured, serves an
-// empty index, and does nothing at all until either a printer is visible to the
-// caller or the operator writes the per-printer grant.
+// One process, kind sink, contract 1. It holds one in-memory index per enabled printer, built by
+// one background scheduler that walks that printer's storage through the host's own device
+// surface, and it serves a Svelte bundle from the host as a page in the sidebar. It starts with
+// nothing configured, serves an empty index, and does nothing at all until either a printer is
+// visible to the caller or the operator writes the per-printer grant.
 //
 // # The routes
 //
@@ -25,78 +24,90 @@
 //	POST   /reindex         queue a full pass over the printers the caller can see
 //	GET    /status          the module's counters, per printer and across the fleet
 //
-// The paths are relative to the mount, so a caller reaches /files at
-// <mount>/files. Every read answers as the person who called it: a printer that
-// person may not see is absent from every answer, and a printer that does not exist
-// is answered exactly as one that does.
+// The paths are relative to the mount, so a caller reaches /files at <mount>/files. Every read
+// answers as the person who called it: a printer that person may not see is absent from every
+// answer, and a printer that does not exist is answered exactly as one that does.
 //
-// # What this wave holds
+// # The four loops
 //
-// The handshake, the manifest, the route table and the pure-logic packages are
-// here: the name parser, the search matcher, the history dedupe and join, the
-// snapshot and its publisher, both metadata readers, the PrusaLink address rule and
-// its Digest request, and the free-space question behind its two build-tagged
-// files. The routes themselves answer their refusal and nothing else — the walk,
-// the enrichment worker and the page are the next wave — and each handler says so
-// in its own words rather than pretending to serve an empty index.
+// Nothing in a handler starts a loop or waits on one (FR-60, NFR-2). A start runs four: the event
+// subscriber on the module's own principal, the walk that reads one folder at a time, the
+// enrichment worker that reads the settings inside files, and the dispatcher that applies what
+// arrived to the walk and to the last-known record.
 //
 // # Settings
 //
-// module.yaml declares every setting this module reads and the host sends the
-// operator's config block on plugin.configure before the first request arrives. No
-// setting is read from the environment: a setting an operator cannot see in the
-// manifest is a setting nobody can find.
+// module.yaml declares every setting this module reads and the host sends the operator's config
+// block on plugin.configure before the first request arrives. No setting is read from the
+// environment: a setting an operator cannot see in the manifest is a setting nobody can find.
 //
 // # Errors
 //
-// faults.go lists every code this module answers with. A refusal a person can see
-// is a registered code and its English title, never a bare sentence, because a
-// client cannot check a sentence.
+// faults.go lists every code this module answers with. A refusal a person can see is a registered
+// code and its English title, never a bare sentence, because a client cannot check a sentence.
 package main
 
 import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/prusa3d/prusa-connect/sdk/accessapi"
+	"github.com/prusa3d/prusa-connect/sdk/deviceapi"
 	"github.com/prusa3d/prusa-connect/sdk/extension"
 	"github.com/prusa3d/prusa-connect/sdk/fault"
 	"github.com/prusa3d/prusa-connect/sdk/routesapi"
 	"github.com/prusa3d/prusa-connect/sdk/wire"
 	"github.com/prusa3d/prusa-connect/sdk/wirerpc"
 
+	"github.com/nothingmn/prusa-connect-printer-explorer/internal/enrich"
+	"github.com/nothingmn/prusa-connect-printer-explorer/internal/fleet"
+	"github.com/nothingmn/prusa-connect-printer-explorer/internal/guard"
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/index"
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/prusalink"
+	"github.com/nothingmn/prusa-connect-printer-explorer/internal/store"
+	"github.com/nothingmn/prusa-connect-printer-explorer/internal/walk"
 )
 
-// What this child reports when the host asks it what it is. The name is the
-// manifest's, and the version must equal module.yaml's exactly: the host compares
-// the two as strings, so a prerelease suffix in either one installs a module that
-// never starts.
+// What this child reports when the host asks it what it is. The name is the manifest's, and the
+// version must equal module.yaml's exactly: the host compares the two as strings, so a prerelease
+// suffix in either one installs a module that never starts.
 const (
 	name    = "prusa-connect-printer-explorer"
 	release = extension.Version("0.1.0")
 )
 
-// repository is where a defect is filed: module.yaml's issue_tracker without its
-// /issues tail.
+// namespace is the name the host mounts this module under: the Go module path with its domain in
+// reverse. It is this module's own identity in two places — the fault domain its codes are
+// registered under, and the instance subject the paste-ready grant request carries.
+const namespace = "com.github.aux.nothingmn.prusa-connect-printer-explorer"
+
+// repository is where a defect is filed: module.yaml's issue_tracker without its /issues tail.
 const repository = "https://github.com/nothingmn/prusa-connect-printer-explorer"
 
-// openAPI is the fragment describing the routes, with every path relative to the
-// mount. The host holds it to routesapi.ParseFragment at launch and serves it
-// rebased under the namespace.
+// connectBase is the address the paste-ready grant request names. The module has no address for
+// the server it is installed in, so the request prints the one every deployment this module was
+// written for answers on, and the page says so beside it: an operator running elsewhere
+// substitutes their own.
+const connectBase = "http://localhost:8080"
+
+// openAPI is the fragment describing the routes, with every path relative to the mount. The host
+// holds it to routesapi.ParseFragment at launch and serves it rebased under the namespace.
 //
 //go:embed openapi.json
 var openAPI []byte
 
-// The process's session and the context everything watches on. They are written
-// once in run, before the wire can carry a call.
+// The process's session and the context everything watches on. They are written once in run,
+// before the wire can carry a call.
 //
 //nolint:gochecknoglobals // the session a module runs inside, by design.
 var (
@@ -104,15 +115,14 @@ var (
 	sessionCtx context.Context
 )
 
-// running is what a start built. It is nil before plugin.configure and after a
-// stop, which is a state every route answers for rather than assumes away.
+// running is what a start built. It is nil before plugin.configure and after a stop, which is a
+// state every route answers for rather than assumes away.
 //
 //nolint:gochecknoglobals // one process, one start.
 var running atomic.Pointer[app]
 
-// held is the settings this module is running on. It is an atomic value because
-// plugin.configure is answered on the wire goroutine and the routes are served on
-// others.
+// held is the settings this module is running on. It is an atomic value because plugin.configure
+// is answered on the wire goroutine and the routes are served on others.
 //
 //nolint:gochecknoglobals // the one piece of state a module has.
 var held atomic.Pointer[Settings]
@@ -125,8 +135,7 @@ func main() {
 	}
 }
 
-// run writes the handshake line and then serves frames until the host closes the
-// channel.
+// run writes the handshake line and then serves frames until the host closes the channel.
 func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -175,8 +184,8 @@ func run() error {
 	return nil
 }
 
-// methods is the lifecycle set every child answers, plus the one call that carries
-// this module's own HTTP surface.
+// methods is the lifecycle set every child answers, plus the one call that carries this module's
+// own HTTP surface.
 func methods() wirerpc.Methods {
 	return wirerpc.Methods{
 		wirerpc.MethodInfo: func(context.Context, wirerpc.Call) (any, error) {
@@ -185,15 +194,15 @@ func methods() wirerpc.Methods {
 					Name:     name,
 					Version:  release,
 					Contract: wirerpc.Contract,
-					// Naming the call is what asks the host for the settings. A module that
-					// names none is never configured.
+					// Naming the call is what asks the host for the settings. A module that names
+					// none is never configured.
 					Serves: []wirerpc.Method{wirerpc.MethodConfigure},
 				}, openAPI)
 		},
 		// The settings and grants the host sends once before the first request.
 		wirerpc.MethodConfigure: wirerpc.ConfigureGranted(configure),
-		// The host is stopping this module. Anything it started is cancelled and waited
-		// for here rather than abandoned.
+		// The host is stopping this module. Anything it started is cancelled and waited for here
+		// rather than abandoned.
 		wirerpc.MethodShutdown: func(context.Context, wirerpc.Call) (any, error) {
 			logf("%s was asked to stop", name)
 
@@ -209,12 +218,11 @@ func methods() wirerpc.Methods {
 
 // configure turns one settings block into one running module.
 //
-// It makes no network call and sends nothing: the host waits ten seconds on a
-// configure, and a start that dialled a printer from here would spend them. What it
-// does is what the design's start-up order asks of the settings: apply every
-// default, clamp the daily budget with one logged line, validate the PrusaLink
-// address's **shape** only, and serve whatever the answer is. A bad address sets the
-// off reason and the module runs.
+// It makes no network call and sends nothing: the host waits ten seconds on a configure, and a
+// start that dialled a printer from here would spend them. What it does is what the design's
+// start-up order asks of the settings: apply every default, clamp the daily budget with one
+// logged line, validate the PrusaLink address's **shape** only, and serve whatever the answer is.
+// A bad address sets the off reason and the module runs.
 func configure(_ context.Context, sent Settings, grants wirerpc.Grants) error {
 	prepared, reason, err := sent.check()
 	if err != nil {
@@ -233,24 +241,46 @@ func configure(_ context.Context, sent Settings, grants wirerpc.Grants) error {
 	return nil
 }
 
-// app is one start: everything a running module holds, and the one call that ends
-// it. The publisher and the hints are here from the first wave because every later
-// one publishes through them, and a route that finds nothing yet must still find the
-// same two structures it will find later.
+// app is one start: everything a running module holds, and the one call that ends it.
 type app struct {
 	settings  Settings
 	offReason *prusalink.OffReason
 	publisher *index.Publisher
 	hints     *index.Hints
+	store     *store.Store
+	fleet     *fleet.Client
+	walk      *walk.Scheduler
+	enrich    *enrich.Worker
+	guard     *guard.Guard
+	nonces    *nonceStore
+	events    *fleet.Subscriber
+	link      *prusalink.Client
+	access    *accessapi.Client
+
+	// changes is the dispatcher's mailbox: a subscription callback writes one value and returns,
+	// because a callback that waits stalls the host's event stream.
+	changes chan fleet.Change
+	// materials and models are the two name lists, read from the data directory and kept here so
+	// the walk does not read a file per folder.
+	namesMu   sync.RWMutex
+	materials []string
+	models    []string
+	// fleetMu serialises a reconcile, so two requests cannot both start a pass for one printer.
+	fleetMu sync.Mutex
+
 	dataDir   string
 	startedAt time.Time
 
 	cancel context.CancelFunc
 	done   chan struct{}
+	wg     sync.WaitGroup
 }
 
-// start builds one running module. Nothing here reads a printer: the walk is the
-// next wave, and a start that read one would be a ten-second configure.
+// start builds one running module and starts its loops.
+//
+// The order is the design's §4.1: the store, then the guard, then the publisher, then the four
+// loops — event subscriber, scheduler, enrichment worker, dispatcher — and one transition line.
+// Nothing here reads a printer: the walk starts its own first pass.
 func start(sent Settings, grants wirerpc.Grants, reason *prusalink.OffReason) *app {
 	ctx, cancel := context.WithCancel(sessionCtx)
 
@@ -261,39 +291,437 @@ func start(sent Settings, grants wirerpc.Grants, reason *prusalink.OffReason) *a
 		hints:     index.NewHints(),
 		dataDir:   grants.Data,
 		startedAt: time.Now().UTC(),
+		changes:   make(chan fleet.Change, 512),
 		cancel:    cancel,
 		done:      make(chan struct{}),
 	}
 
-	logf("settings: printer=%q head read=%t full read=%t daily budget=%d MiB data=%q",
-		sent.Printer, sent.headRead(), sent.fullRead(), sent.dailyMiB(), grants.Data)
+	defer func() {
+		logf("settings: printer=%q head read=%t full read=%t daily budget=%d MiB data=%q",
+			sent.Printer, sent.headRead(), sent.fullRead(), sent.dailyMiB(), grants.Data)
+	}()
 
-	if reason != nil {
-		logf("PrusaLink is switched off: %s", reason.Sentence)
+	if held, err := guard.Load(); err != nil {
+		// A guard that does not validate is a table of words that could offer a print the printer
+		// will reject. The module still serves: it refuses the print route with a named code
+		// rather than offering a button it cannot stand behind.
+		logf("the captured device-state table does not validate, so no print can be started: %v", err)
+	} else {
+		next.guard = held
 	}
 
+	nonces, err := newNonceStore()
+	if err != nil {
+		logf("no key could be read for print confirmations, so no print can be started: %v", err)
+	} else {
+		next.nonces = nonces
+	}
+
+	if next.guard == nil {
+		next.guard = guard.None()
+	}
+
+	if next.nonces == nil {
+		next.nonces = nonceStoreRefusing()
+	}
+
+	next.openStore(grants.Data)
+
+	next.access = accessapi.NewClient(session)
+	next.fleet = fleet.New(deviceapi.NewClient(session), next.access)
+
+	next.walk = walk.New(next.fleet, next.store, next.publisher, walk.Options{
+		Logf:  logf,
+		Names: next.nameLists,
+	})
+
+	next.link, next.offReason = next.prusalink(reason)
+
+	next.enrich = enrich.New(next.link, next.store, next.publisher, enrich.Options{
+		Logf:     logf,
+		HeadRead: sent.headRead(),
+		FullRead: sent.fullRead(),
+		DailyMB:  sent.dailyMiB(),
+		Printing: next.printing,
+		Applied:  next.walk.ApplyEnrichment,
+	})
+
+	if next.offReason != nil {
+		next.enrich.SetOffReason(next.offReason)
+	}
+
+	next.events = fleet.NewSubscriber(session, cursorOf(next.store), next.dispatch, fleet.Options{Logf: logf})
+
+	// The first reconcile is what makes the enabled set real: it lists the fleet as this module,
+	// applies the printer setting and the operator's switches, and publishes each printer's
+	// document from disk so an answer one millisecond after start is never an empty index.
+	next.reconcile()
+
+	next.wg.Add(1)
+
 	go func() {
-		defer close(next.done)
-		<-ctx.Done()
+		defer next.wg.Done()
+
+		next.walk.Run(ctx)
 	}()
+
+	next.wg.Add(1)
+
+	go func() {
+		defer next.wg.Done()
+
+		next.enrich.Run(ctx)
+	}()
+
+	next.wg.Add(1)
+
+	go func() {
+		defer next.wg.Done()
+
+		next.events.Run(ctx)
+	}()
+
+	next.wg.Add(1)
+
+	go func() {
+		defer next.wg.Done()
+
+		next.applyChanges(ctx)
+	}()
+
+	logf("printer list: %d enabled, %d files held", len(next.walk.Printers()), next.heldFiles())
 
 	return next
 }
 
-// stop ends this start and waits for what it began.
-func (a *app) stop() {
-	a.cancel()
-	<-a.done
+// openStore opens the data directory and prunes what the printer setting excludes.
+func (a *app) openStore(dir string) {
+	st, err := store.Open(dir)
+
+	switch {
+	case errors.Is(err, store.ErrNoDirectory):
+		logf("no data directory was granted: the index lives in memory alone and every document write is refused")
+	case err != nil:
+		logf("the data directory could not be opened, so the index lives in memory alone: %v", err)
+	default:
+		a.store = st
+
+		if swept := st.SweptTemp(); swept > 0 {
+			logf("removed %d leftover download(s) from a previous run", swept)
+		}
+
+		// PruneExcluded runs after the settings decode and before anything is published (FR-77).
+		removed, pruneErr := st.PruneExcluded(a.settings.Printer, nil)
+		if pruneErr != nil {
+			logf("the printers the printer setting excludes could not all be removed: %v", pruneErr)
+		}
+
+		for _, document := range removed {
+			logf("removed %s: the printer setting excludes that printer", document)
+		}
+	}
+
+	a.loadNames()
 }
 
-// runningApp is the start requests answer against, or nil before the first
-// configure.
+// loadNames reads the two name lists, which are data (a material the module has never seen is
+// read as soon as it is in the list, with no release).
+func (a *app) loadNames() {
+	materials, models := []string(nil), []string(nil)
+
+	if a.store != nil {
+		if held, err := a.store.Materials(); err == nil {
+			materials = held
+		}
+
+		if held, err := a.store.PrinterModels(); err == nil {
+			models = held
+		}
+	}
+
+	if len(materials) == 0 {
+		materials = store.DefaultMaterials
+	}
+
+	if len(models) == 0 {
+		models = store.DefaultPrinterModels
+	}
+
+	a.namesMu.Lock()
+	a.materials, a.models = materials, models
+	a.namesMu.Unlock()
+}
+
+// nameLists answers the two lists the name parser reads.
+func (a *app) nameLists() (materials, models []string) {
+	a.namesMu.RLock()
+	defer a.namesMu.RUnlock()
+
+	return a.materials, a.models
+}
+
+// prusalink builds the one connection outside the server, and answers why enrichment is off.
+func (a *app) prusalink(reason *prusalink.OffReason) (*prusalink.Client, *prusalink.OffReason) {
+	if reason != nil {
+		return nil, reason
+	}
+
+	if !a.settings.credentialsComplete() {
+		return nil, &prusalink.OffReason{
+			Code:     prusalink.ReasonNoAddress,
+			Sentence: "no PrusaLink address, username and password are set, so the settings inside files are not read",
+		}
+	}
+
+	client, err := prusalink.New(a.settings.PrusaLinkURL, a.settings.PrusaLinkUser, a.settings.PrusaLinkPassword,
+		prusalink.Options{})
+
+	if err != nil {
+		refused := &prusalink.OffReason{Code: prusalink.ReasonHost, Sentence: err.Error()}
+
+		var known *prusalink.OffReason
+		if errors.As(err, &known) {
+			refused = known
+		}
+
+		return nil, refused
+	}
+
+	return client, nil
+}
+
+// reconcile asks the host which printers this module may see, applies the operator's switches and
+// the printer setting, and makes the scheduler hold exactly that set.
+func (a *app) reconcile() {
+	a.fleetMu.Lock()
+	defer a.fleetMu.Unlock()
+
+	ctx, cancel := context.WithTimeout(context.Background(), fleetReadTimeout)
+	defer cancel()
+
+	// The module's own fleet, not a caller's: what it may index is what its own grant names.
+	seen, err := a.fleet.List(ctx, modulePrincipal)
+	if err != nil {
+		logf("the printer list could not be read as this module, so nothing new is indexed yet: %v", err)
+
+		return
+	}
+
+	off := map[string]bool{}
+
+	if a.store != nil {
+		if held, readErr := a.store.Enabled(); readErr == nil {
+			off = held
+		}
+	}
+
+	setting := strings.TrimSpace(a.settings.Printer)
+	enabled := make([]string, 0, len(seen))
+	reported := make(map[string]string, len(seen))
+
+	for _, printer := range seen {
+		if printer.LANIPv4 != "" {
+			reported[printer.ID] = printer.LANIPv4
+		}
+
+		if setting != "" && setting != printer.ID {
+			continue
+		}
+
+		if !store.EnabledFor(off, printer.ID) {
+			continue
+		}
+
+		enabled = append(enabled, printer.ID)
+	}
+
+	// The address rule's second stage: the address belongs to the printer whose lan_ipv4 equals
+	// it, and every other printer has enrichment off with a reason that says so.
+	a.enrich.Bind(reported)
+
+	if err = a.walk.Sync(enabled); err != nil {
+		logf("%v", err)
+	}
+
+	for _, printer := range seen {
+		if _, known := a.fleet.Record(printer.ID); known {
+			continue
+		}
+
+		// A printer nobody has observed yet is remembered as connected and idle, which is the
+		// permissive side of the record rule: a row's button works until a fresh fact says it
+		// would not.
+		a.fleet.Remember(printer.ID, fleet.LastKnown{Connected: printer.Connected, State: printer.State, At: time.Now().UTC()})
+	}
+}
+
+// modulePrincipal is the empty principal: this module's own work, resolved by the host against
+// the instance's own principal.
+const modulePrincipal = ""
+
+// queueEnabled re-reconciles after a switch, which is what starts or stops one printer.
+func (a *app) queueEnabled() { a.reconcile() }
+
+// printing answers whether one printer has a job running, which the enrichment worker asks before
+// every read.
+func (a *app) printing(printerID string) bool {
+	if state, known := a.walk.StateOf(printerID); known {
+		return state.Printing
+	}
+
+	return false
+}
+
+// heldFiles is how many files every snapshot holds, for the one transition line.
+func (a *app) heldFiles() int {
+	total := 0
+
+	for _, id := range a.publisher.IDs() {
+		if snapshot, present := a.publisher.Get(id); present && snapshot != nil {
+			total += len(snapshot.Files)
+		}
+	}
+
+	return total
+}
+
+// dispatch is the subscription's sink: it hands one frame to the dispatcher and returns, because
+// a callback that waits stalls the host's event stream.
+func (a *app) dispatch(change fleet.Change) {
+	select {
+	case a.changes <- change:
+	default:
+		// The mailbox is full, which is a walk that has fallen a long way behind. Dropping one
+		// frame costs a folder read that the next pass makes anyway.
+		logf("printer=%s: the event mailbox is full, so one frame was dropped", change.PrinterID)
+	}
+}
+
+// applyChanges is the dispatcher: what arrived, applied to the walk and to the last-known record.
+func (a *app) applyChanges(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case change := <-a.changes:
+			a.apply(ctx, change)
+		}
+	}
+}
+
+// apply folds one frame into the two places it matters.
+func (a *app) apply(ctx context.Context, change fleet.Change) {
+	switch change.Kind {
+	case fleet.RecordChanged:
+		if change.Record == nil {
+			return
+		}
+
+		known, present := a.fleet.Record(change.PrinterID)
+		if !present {
+			known = fleet.LastKnown{}
+		}
+
+		known.Connected = change.Record.Connected
+		known.At = change.At
+
+		if change.Record.State != "" {
+			known.State = change.Record.State
+		}
+
+		if change.Record.Retired {
+			a.fleet.Forget(change.PrinterID)
+			a.walk.Apply(ctx, change)
+
+			return
+		}
+
+		a.fleet.Remember(change.PrinterID, known)
+
+		// The host binding is re-checked on every record change, because a printer that starts
+		// reporting its address is what turns the address rule from a refusal into a match.
+		if change.Record.LANIPv4 != "" {
+			a.enrich.Bind(map[string]string{change.PrinterID: change.Record.LANIPv4})
+		}
+	case fleet.JobStarted:
+		known, present := a.fleet.Record(change.PrinterID)
+		if !present {
+			known = fleet.LastKnown{Connected: true}
+		}
+
+		if change.Job != nil {
+			known.JobID = change.Job.JobID
+			known.JobPath = change.Job.Path
+		}
+
+		known.At = change.At
+		a.fleet.Remember(change.PrinterID, known)
+	case fleet.JobSettled:
+		known, present := a.fleet.Record(change.PrinterID)
+		if present {
+			known.JobID = ""
+			known.JobPath = ""
+			known.At = change.At
+			a.fleet.Remember(change.PrinterID, known)
+		}
+	}
+
+	a.walk.Apply(ctx, change)
+}
+
+// stop ends one start and waits for what it began.
+func (a *app) stop() {
+	a.cancel()
+
+	ended := make(chan struct{})
+
+	go func() {
+		a.wg.Wait()
+		close(ended)
+	}()
+
+	select {
+	case <-ended:
+	case <-time.After(2 * time.Second):
+		// A goroutine still working after two seconds is one holding a socket the host is about
+		// to close. Waiting for ever here would be a stop that never answers.
+	}
+
+	close(a.done)
+}
+
+// runningApp is the start requests answer against, or nil before the first configure.
 func runningApp() *app {
 	return running.Load()
 }
 
-// refuse answers one refusal: a registered code as problem+json, never a bare
-// sentence.
+// cursorOf is the store as the subscriber reads the stream's place through, and nil for a module
+// with no directory: such a module starts at the head of the stream every time, which is the same
+// rule a first start follows.
+func cursorOf(st *store.Store) fleet.Cursor {
+	if st == nil {
+		return nil
+	}
+
+	return st
+}
+
+// decode reads one JSON body, refusing one this module cannot read and one larger than
+// routesapi carries.
+func decode(w http.ResponseWriter, r *http.Request, into any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, routesapi.MaxModuleBody)
+
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+
+	if err := decoder.Decode(into); err != nil {
+		return fmt.Errorf("the body could not be read: %w", err)
+	}
+
+	return nil
+}
+
+// refuse answers one refusal: a registered code as problem+json, never a bare sentence.
 func refuse(w http.ResponseWriter, r *http.Request, raised *fault.Fault) {
 	problem := raised.ProblemJSON(r.URL.Path)
 
@@ -315,8 +743,8 @@ func answer(w http.ResponseWriter, status int, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
-// logf writes one transition line. NFR-8: no per-file line, no per-request line, no
-// credential, no file content.
+// logf writes one transition line. NFR-8: no per-file line, no per-request line, no credential, no
+// file content.
 func logf(format string, args ...any) {
 	fmt.Fprintf(os.Stderr, name+": "+format+"\n", args...)
 }

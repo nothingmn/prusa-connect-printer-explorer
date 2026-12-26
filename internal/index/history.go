@@ -38,15 +38,25 @@ type HistoryRead struct {
 // Every page is read until the cursor comes back empty, and the bound is
 // MaxHistoryPages.
 func ReadHistory(ctx context.Context, reader HistoryReader, printerID string) (HistoryRead, error) {
+	return ReadHistoryAs(ctx, reader, "", printerID)
+}
+
+// ReadHistoryAs is ReadHistory made as one person: principal is who the rows are
+// read for, and empty is this module's own work. The walk and the enrichment worker
+// read as the module; a route refresh of one printer's snapshot reads as the person
+// whose request asked for it, because a row they may not observe must not reach a
+// page they can.
+func ReadHistoryAs(ctx context.Context, reader HistoryReader, principal, printerID string) (HistoryRead, error) {
 	var held HistoryRead
 
 	cursor := ""
 
 	for {
 		page, err := reader.JobHistory(ctx, deviceapi.JobHistoryParams{
-			ID:     printerID,
-			Limit:  deviceapi.MaxPageLimit,
-			Cursor: cursor,
+			Principal: principal,
+			ID:        printerID,
+			Limit:     deviceapi.MaxPageLimit,
+			Cursor:    cursor,
 		})
 		if err != nil {
 			return HistoryRead{}, fmt.Errorf("index: read the job history of %s: %w", printerID, err)

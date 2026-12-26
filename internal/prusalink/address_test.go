@@ -5,10 +5,9 @@ import "testing"
 // TestURLValidation is the address rule's start-stage half: every refused form of §11.2
 // is refused by its own code, and a plain http address on port 80 is accepted.
 //
-// The design's row for this test also asserts **zero connections** on a fake listener.
-// That half arrives with the client in the next wave: this package holds the rule, not
-// the dial, so there is nothing here that could connect. The rule itself is the thing
-// that decides, and it is what the client will call before it dials.
+// The rule alone cannot prove the half that matters most: that a refused address is refused
+// **before** a connection. TestURLValidationMakesNoConnection asserts exactly that, on a listener
+// that counts what reaches it.
 func TestURLValidation(t *testing.T) {
 	t.Parallel()
 

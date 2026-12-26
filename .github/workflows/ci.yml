@@ -1,0 +1,128 @@
+name: CI
+
+# Every push runs the module's own gate in the order the design states it, builds one binary per
+# platform module.yaml declares, and hands the release directory to the marketplace's own publish
+# action in dry-run, signed with a key made in the runner and thrown away.
+#
+# Nothing is uploaded and no attestation is recorded, so a release the marketplace would refuse fails
+# here rather than at publishing, nobody at Prusa is woken to review it, and this job never touches
+# the real signing key. It is the rehearsal for .github/workflows/release.yml, which runs only on
+# `release: published` — the operator's act, not a push.
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+# A dry run needs no privilege of its own: it does not upload, so it needs no OIDC token, and it
+# records no provenance attestation. `id-token: write` and `attestations: write` belong to the
+# publish workflow and to nothing here.
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build, test and check the release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      # go.mod replaces the SDK with ./.core/sdk — the path the marketplace's builder makes for itself
+      # when it checks Prusa Connect out at core-ref. The same checkout is made here, at the ref
+      # release.yml publishes against, so this build is against the SDK the release will be.
+      - name: The SDK is a Prusa Connect checkout at .core
+        run: |
+          git -c advice.detachedHead=false clone --quiet --depth 1 \
+            --branch sdk/v0.1.0-beta.1 \
+            https://github.com/prusa3d/prusa-connect.git .core
+
+      # gofmt -l is read, not trusted: it exits 0 while listing files.
+      - name: gofmt, the list is the signal
+        run: |
+          set -eu
+          listed=$(mktemp)
+          gofmt -l . | tee "$listed"
+          test ! -s "$listed"
+
+      - run: go build ./...
+      - run: go vet ./...
+
+      # The cross-build comes before the tests on purpose. module.yaml declares windows_amd64, and the
+      # free-space question behind the deep read has one implementation per platform, so a
+      # Windows-only compile error is a red minute rather than a red release. The platform list is
+      # read out of module.yaml, so a platform added there is built here without this file moving.
+      - name: Cross-build every declared platform
+        run: |
+          set -eu
+          for pair in $(python3 scripts/platforms.py module.yaml); do
+            echo "== ${pair%_*}/${pair#*_}"
+            GOOS="${pair%_*}" GOARCH="${pair#*_}" CGO_ENABLED=0 go build ./...
+          done
+
+      # Uncached: -count=1 or the green means nothing.
+      - run: go test ./... -count=1
+
+      # -race needs cgo. Without it the detector runs nothing and this gate is a green that proves
+      # nothing.
+      - name: Test under the race detector
+        env:
+          CGO_ENABLED: '1'
+        run: go test ./... -race -count=1
+
+      # The suite as a GitHub runner would run it: Docker lets a fixture bind a privileged port and a
+      # runner does not, so every fixture here binds an ephemeral one and this keeps that true.
+      - name: Test with no privileged port
+        run: |
+          set -eu
+          docker run --rm --sysctl net.ipv4.ip_unprivileged_port_start=1024 \
+            --user "$(id -u):$(id -g)" \
+            -e HOME=/tmp -e GOCACHE=/tmp/gocache -e GOPATH=/tmp/gopath -e CGO_ENABLED=0 \
+            -v "$PWD:/work" -w /work golang:1.26-bookworm \
+            sh -c 'go test ./... -count=1'
+
+      - name: The egress ceilings, measured
+        run: python3 scripts/manifest-ceilings.py module.yaml
+
+      # The release directory the marketplace takes: module.yaml at its root and one binary per
+      # platform module.yaml declares, named <name>_<goos>_<goarch>.
+      - name: Build the release directory
+        run: |
+          set -eu
+          name=$(sed -n 's/^name:[[:space:]]*//p' module.yaml | head -1)
+          rm -rf dist
+          mkdir -p dist
+          cp module.yaml dist/module.yaml
+          for platform in $(python3 scripts/platforms.py module.yaml); do
+            goos=${platform%%_*}
+            goarch=${platform#*_}
+            exe=""
+            if [ "$goos" = windows ]; then exe=".exe"; fi
+            GOOS="$goos" GOARCH="$goarch" CGO_ENABLED=0 go build -trimpath \
+              -o "dist/${name}_${platform}${exe}" .
+          done
+          ls -l dist
+
+      # A key generated here, used once, discarded with the runner. Its public half is in no author
+      # console and it signs nothing that is published, which is what makes a dry run safe to run on
+      # every push.
+      - name: Throwaway signing key
+        run: |
+          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 \
+            -out "$RUNNER_TEMP/throwaway.pem" 2>/dev/null
+          { echo 'THROWAWAY_KEY<<EOF'; cat "$RUNNER_TEMP/throwaway.pem"; echo 'EOF'; } >> "$GITHUB_ENV"
+
+      # check-version is off because there is no tag here to name the version; dry-run signs and packs
+      # the release and stops before the upload.
+      - name: Check the release (dry run)
+        uses: prusa3d/prusa-connect-marketplace-publish@v1
+        with:
+          path: dist
+          private-key: ${{ env.THROWAWAY_KEY }}
+          check-version: 'false'
+          dry-run: 'true'

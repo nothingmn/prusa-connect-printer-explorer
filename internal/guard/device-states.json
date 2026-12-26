@@ -1,0 +1,53 @@
+{
+  "vocabulary": "device-states",
+  "captured_at": "2026-12-26",
+  "source": "GET /api/v1/vocabularies/device-states, transcribed",
+  "provenance": "transcribed-not-captured",
+  "note": "This build was written where no Connect server answered, so the connector entry below is the state set the design records for the reference printer rather than a live capture. It validates with connectorapi.StateSet.Problems() and the one line the print path depends on is the design's own: FINISHED accepts core.command.start_print and BUSY does not. Run scripts/refresh-states.sh against a live server before release; it rewrites this file and prints the states that accept start_print, and docs/audit.md records the command, the date, the model and the firmware (design §10.3, R-3).",
+  "connector": "xbuddy",
+  "guarded": true,
+  "states": [
+    {
+      "state": "IDLE",
+      "display_name": "Idle",
+      "accepts": ["core.command.start_print"]
+    },
+    {
+      "state": "FINISHED",
+      "display_name": "Finished",
+      "accepts": ["core.command.start_print"]
+    },
+    {
+      "state": "PRINTING",
+      "display_name": "Printing",
+      "accepts": ["core.command.pause_print", "core.command.stop_print"]
+    },
+    {
+      "state": "PAUSED",
+      "display_name": "Paused",
+      "accepts": ["core.command.resume_print", "core.command.stop_print"]
+    },
+    {
+      "state": "BUSY",
+      "display_name": "Busy",
+      "accepts": []
+    },
+    {
+      "state": "ATTENTION",
+      "display_name": "Needs attention",
+      "accepts": []
+    }
+  ],
+  "transitions": [
+    { "from": "IDLE", "to": "PRINTING", "verb": "core.command.start_print" },
+    { "from": "FINISHED", "to": "PRINTING", "verb": "core.command.start_print" },
+    { "from": "PRINTING", "to": "PAUSED", "verb": "core.command.pause_print" },
+    { "from": "PAUSED", "to": "PRINTING", "verb": "core.command.resume_print" },
+    { "from": "PRINTING", "to": "FINISHED" },
+    { "from": "PAUSED", "to": "FINISHED" },
+    { "from": "PRINTING", "to": "ATTENTION" },
+    { "from": "ATTENTION", "to": "FINISHED" },
+    { "from": "IDLE", "to": "BUSY" },
+    { "from": "BUSY", "to": "IDLE" }
+  ]
+}

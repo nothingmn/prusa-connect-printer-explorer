@@ -91,7 +91,22 @@ func copyEnrich(state EnrichState) EnrichState {
 		SpentToday: copySpend(state.SpentToday),
 		Completed:  append([]string(nil), state.Completed...),
 		Off:        state.Off,
+		Skipped:    copyStrings(state.Skipped),
 	}
+}
+
+// copyStrings copies a key-to-sentence map, and a nil one stays nil.
+func copyStrings(held map[string]string) map[string]string {
+	if held == nil {
+		return nil
+	}
+
+	copied := make(map[string]string, len(held))
+	for key, value := range held {
+		copied[key] = value
+	}
+
+	return copied
 }
 
 // copySpend copies the day-to-bytes map. A nil map stays nil, which reads as "no
@@ -151,6 +166,12 @@ func (p *Publisher) Get(printerID string) (*Snapshot, bool) {
 // Publish replaces one printer's snapshot in one atomic store. The snapshot the
 // caller passes must be complete: nothing here edits it.
 func (p *Publisher) Publish(printerID string, snapshot *Snapshot) {
+	if snapshot == nil {
+		// A nil snapshot clears nothing: a publisher that dropped a printer's last good answer on a
+		// nil argument would be a route answering an empty index between two passes.
+		return
+	}
+
 	p.mu.RLock()
 	held, present := p.held[printerID]
 	p.mu.RUnlock()

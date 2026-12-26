@@ -21,7 +21,7 @@ import (
 // apart from the server's.
 //
 //nolint:gochecknoglobals // a domain built once at start-up; a const cannot hold one.
-var faultDomain = mustDomain("com.github.aux.nothingmn.prusa-connect-printer-explorer")
+var faultDomain = mustDomain(namespace)
 
 // mustDomain builds one domain or stops the process: a module whose codes cannot be
 // registered cannot answer a caller at all, and finding that out at start beats
@@ -51,15 +51,25 @@ var (
 		"path",
 	))
 
-	// NotBuilt is a declared route whose behaviour is not in this release. It is the
-	// honest answer for the wave that ships the table and not the walk: the route
-	// exists, it is described, and it does not pretend to serve an empty index.
-	NotBuilt = fault.Register(faultDomain, "ROUTE_NOT_BUILT", http.StatusNotImplemented, fault.Document(
-		"This route is declared and its behaviour is not in this release",
-		"Nothing to do: the route lands with the walk and the page. The module's log names the route.",
-		fault.RetryNever,
+	// NotConfigured is a route reached before the host has sent this module its settings. It is
+	// a state and not a fault: the process is up, the manifest is installed, and the one call
+	// that carries the operator's config block has not arrived yet.
+	NotConfigured = fault.Register(faultDomain, "NOT_CONFIGURED", http.StatusServiceUnavailable, fault.Document(
+		"the host has not sent this module its settings yet",
+		"Send the request again once the module has started. If it keeps answering this, the module was installed without its config block.",
+		fault.RetryAllowed,
 		fault.ShowDetail,
-		"route",
+	))
+
+	// StoreFailed is a document the module's own data directory would not take. It is a
+	// refusal of the request and never a silent success: a route that changed its answer in
+	// memory and answered 2xx would look right until the next restart undid it.
+	StoreFailed = fault.Register(faultDomain, "STORE_FAILED", http.StatusInternalServerError, fault.Document(
+		"This module's data directory would not take the change",
+		"Read the module's log for the document that failed. Nothing was changed.",
+		fault.RetryAllowed,
+		fault.ShowDetail,
+		"reason",
 	))
 
 	// NoPrincipal is a route reached without the host naming who is calling. Every
