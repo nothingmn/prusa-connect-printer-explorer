@@ -105,6 +105,11 @@ acceptance run, and the tag is the operator's to make.
 - **The device-state capture is a real capture.** The shipped table was a
   transcription of six states; the live core's vocabulary holds ten, and `STOPPED`
   accepts a print start, which the transcription would have refused.
+- **Every head read was written where nothing would keep it.** The reader stamped a
+  raw document with its path and its source but not its version, so the store refused
+  every one (`store: a raw document names no version`) and `meta/` stayed empty
+  through 1,142 reads. The version now comes in from the record, and the document is
+  filed under the key the index prunes by.
 
 ### Not yet done
 
