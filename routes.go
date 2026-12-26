@@ -1,0 +1,136 @@
+package main
+
+import (
+	"net/http"
+
+	"github.com/prusa3d/prusa-connect/sdk/fault"
+)
+
+// The two things an access question names.
+//
+// The action is spelled exactly as the host's vocabulary spells it, and the object
+// is the resource *kind*: a module's question about its own instance is asked about
+// the kind it is declared under, because a per-instance question is not one the API
+// has. The per-printer question is a different object and a different action —
+// `operate` on `device` — and it is asked beside this one, never instead of it.
+const (
+	actionOperateResource = "operate_resource"
+
+	objectTypeResourceKind = "resource_kind"
+	objectKind             = "sink"
+)
+
+// handlerFunc is one route's handler. It is the standard signature under a name, so
+// a table can hold it.
+type handlerFunc func(http.ResponseWriter, *http.Request)
+
+// route is one registration: a method, the path relative to the mount, the action a
+// mutating route declares, and its handler.
+//
+// It is a table rather than a run of mux.HandleFunc calls because three things are
+// checked against it: openapi.json must describe every route, every non-GET route
+// must reach the one wrapper that asks the host about the caller, and a route with no
+// action must be a GET. Each check is a test, so a route added without one fails the
+// gate rather than the review.
+type route struct {
+	method  string
+	pattern string
+	// action is the action this route asks the host about, and empty for a read. A
+	// non-GET route with no action is a defect the table test refuses.
+	action  string
+	handler handlerFunc
+}
+
+// table is every route, in the order a reader of openapi.json sees them: nine paths
+// and ten registrations, because /printers carries both the read and the toggle.
+func table() []route {
+	return []route{
+		{http.MethodGet, "/printers", "", listPrintersRoute},
+		{http.MethodPost, "/printers", actionOperateResource, setPrinterEnabledRoute},
+		{http.MethodGet, "/files", "", listFilesRoute},
+		{http.MethodGet, "/file", "", getFileRoute},
+		{http.MethodGet, "/live", "", getLiveRoute},
+		{http.MethodGet, "/printer-state", "", getPrinterStateRoute},
+		{http.MethodGet, "/thumbnail", "", getThumbnailRoute},
+		{http.MethodPost, "/print", actionOperateResource, startPrintRoute},
+		{http.MethodPost, "/reindex", actionOperateResource, reindexRoute},
+		{http.MethodGet, "/status", "", getStatusRoute},
+	}
+}
+
+// routes is the surface this module serves, written as any Go program writes one.
+//
+// The paths carry no prefix: /files here is <mount>/files to a caller. No catch-all
+// is registered, so a request that matches none of the ten gets the host's own 404,
+// and the bundle's two screens are hash routes inside the page rather than
+// registrations.
+func routes() http.Handler {
+	mux := http.NewServeMux()
+
+	for _, held := range table() {
+		pattern := held.method + " " + held.pattern
+		if held.method == http.MethodGet {
+			mux.HandleFunc(pattern, held.handler)
+
+			continue
+		}
+
+		mutating(mux, pattern, held.action, held.handler)
+	}
+
+	return mux
+}
+
+// mutating registers one non-GET pattern behind the one caller check, and declares
+// the action it asks about.
+//
+// Every non-GET route goes through this function, so a grep for mux.HandleFunc
+// outside routes.go finds nothing and a new registration cannot quietly skip the
+// check. The check itself is the host's answers to `operate_resource` on
+// resource_kind: sink — what `checks:` declares — and, for the two routes that name
+// a printer, a second question: `operate` on that device, asked with the caller as
+// the subject.
+//
+// This wave registers the pattern and refuses; the host answers arrive with
+// access.go in the next one, and they arrive here and nowhere else.
+func mutating(mux *http.ServeMux, pattern, action string, h handlerFunc) {
+	if action == "" {
+		// A mutating route that declares no action is a programming error rather than a
+		// request problem: it would be registered and never checked. Registration is the
+		// only place that can catch it before a request does.
+		panic("routes: " + pattern + " is not a GET and declares no action")
+	}
+
+	mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+		h(w, r)
+	})
+}
+
+// notBuilt is the handler every route answers with in this wave: the table, the
+// manifest and the fragment are here, and the behaviour behind them is the next
+// wave. It names the route so the log and the answer agree, and it never answers an
+// empty body that a screen could draw as an empty index.
+func notBuilt(what string) handlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		refuse(w, r, NotBuilt.New(what+" is declared and not built in this release").
+			With(fault.StringParam("route", what)))
+	}
+}
+
+// The ten handlers, one per registration. Each is replaced by its own file — files.go,
+// file.go, printers.go, live.go, printerstate.go, thumbnail.go, print.go, reindex.go,
+// status.go — in the wave that builds the walk and the answers.
+func listPrintersRoute(w http.ResponseWriter, r *http.Request) { notBuilt("GET /printers")(w, r) }
+func setPrinterEnabledRoute(w http.ResponseWriter, r *http.Request) {
+	notBuilt("POST /printers")(w, r)
+}
+func listFilesRoute(w http.ResponseWriter, r *http.Request) { notBuilt("GET /files")(w, r) }
+func getFileRoute(w http.ResponseWriter, r *http.Request)   { notBuilt("GET /file")(w, r) }
+func getLiveRoute(w http.ResponseWriter, r *http.Request)   { notBuilt("GET /live")(w, r) }
+func getPrinterStateRoute(w http.ResponseWriter, r *http.Request) {
+	notBuilt("GET /printer-state")(w, r)
+}
+func getThumbnailRoute(w http.ResponseWriter, r *http.Request) { notBuilt("GET /thumbnail")(w, r) }
+func startPrintRoute(w http.ResponseWriter, r *http.Request)   { notBuilt("POST /print")(w, r) }
+func reindexRoute(w http.ResponseWriter, r *http.Request)      { notBuilt("POST /reindex")(w, r) }
+func getStatusRoute(w http.ResponseWriter, r *http.Request)    { notBuilt("GET /status")(w, r) }

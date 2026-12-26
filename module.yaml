@@ -1,0 +1,83 @@
+# The manifest for prusa-connect-printer-explorer: the Go process in main.go and the
+# browser bundle under ui/. The process indexes each printer's own USB storage and
+# serves the explorer; the bundle is the page, and the module serves without it.
+
+name: prusa-connect-printer-explorer
+kind: sink
+version: 0.1.0
+license: MIT
+title: Printer file explorer
+summary: Searches the files on your printers' USB sticks, showing name, material, print history and slicer settings, and starts a print — which needs an operator grant an administrator writes on that printer.
+codeowner: nothingmn
+issue_tracker: https://github.com/nothingmn/prusa-connect-printer-explorer/issues
+lifecycle: experimental
+contract_major: 1
+openapi: openapi.json
+platforms:
+  - linux_amd64
+  - linux_arm64
+  - darwin_arm64
+  - windows_amd64
+
+options:
+  - key: printer
+    type: string
+    required: false
+    default: ""
+    summary: The one printer to index, by device id, or empty to index every printer the operator can see and has switched on. A printer this setting excludes cannot be switched on in the page.
+  - key: prusalink_url
+    type: url
+    required: false
+    default: ""
+    summary: The PrusaLink address of one of your printers — plain http on port 80, such as http://10.0.0.114, and it must be the address Connect reports for that printer. That is where slicer metadata and the preview picture are read from. Empty, and the module indexes names, dates and print history alone.
+  - key: prusalink_user
+    type: string
+    required: false
+    default: ""
+    summary: The username PrusaLink answers digest authentication for, such as maker. It is needed with the address and the password; with any of the three missing, no file is read.
+  - key: prusalink_password
+    type: secret
+    required: false
+    default: ""
+    summary: That username's PrusaLink password. It is never written to the module's own store, never logged and never shown on a page.
+  - key: enrich_from_prusalink
+    type: bool
+    required: false
+    default: "true"
+    summary: Reads the start of each .bgcode file for the settings it carries — about 64 KiB a file, four minutes for a thousand files. It stops while the printer is printing, and it is the switch for the head read alone.
+  - key: enrich_gcode_full_read
+    type: bool
+    required: false
+    default: "false"
+    summary: Downloads each plain .gcode file once to read the settings at its end, because PrusaLink cannot read part of a file. On the measured tree that is 571 files, 10 GiB, about 23 hours of the printer's time. Off by default.
+  - key: enrich_gcode_daily_mb
+    type: int
+    required: false
+    default: "500"
+    summary: How many megabytes of .gcode the full read may download per printer per day, from 1 to 10240; a value outside that is clamped and the clamp is logged. It is split across one printer's files per day, and a file bigger than a whole day's budget is skipped.
+
+permissions:
+  - observe
+  - operate
+
+checks:
+  - operate_resource
+
+needs:
+  data: true
+  memory_mib: 64
+
+egress:
+  - option: prusalink_url
+    ports: [80]
+    from: process
+    why: Reads slicer metadata from files on the printer's own USB stick, at the PrusaLink address you type. It writes nothing to the printer and keeps no copy of a file.
+    sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 64 KiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
+
+ui:
+  entry: ui/index.js
+  library: ">=0.1.0 <1.0.0"
+  contributes:
+    pages:
+      - path: files
+        title: Printer files

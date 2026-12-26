@@ -1,0 +1,350 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Printer file explorer",
+    "version": "0.1.0",
+    "description": "The routes this module serves. Every path is relative to the mount the host gives it, so a caller reaches /files at <mount>/files. Every read answers as the person who called it: a printer that person may not see is absent from every answer, and a printer that does not exist is answered exactly as one that does. The two screens of the bundle are hash routes inside one page, not registrations."
+  },
+  "paths": {
+    "/printers": {
+      "get": {
+        "operationId": "listPrinters",
+        "summary": "The printers this caller may index",
+        "description": "Every printer the caller can see, ordered by name case-insensitively, each with the enabled flag this extension holds for it, the printer's own state word, whether it is connected, and one line describing its index. A caller who can see no printer is answered an empty list and a count of zero, which is an answer and not an error.",
+        "responses": {
+          "200": {
+            "description": "The caller's own printers, each with its index state and whether this caller may toggle it.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/NoPrincipal" },
+          "503": { "$ref": "#/components/responses/FleetUnavailable" }
+        }
+      },
+      "post": {
+        "operationId": "setPrinterEnabled",
+        "summary": "Switch one printer on or off for this extension",
+        "description": "Switches the indexing flag of one printer the caller may operate. The module's own resource check runs first, then the caller's operate right on that printer, so a viewer is refused twice over. A printer the printer setting excludes cannot be switched on. The flag is written before the scheduler is told, so a store that cannot be written refuses and nothing changes. The answer is the caller's own printer list, because a mutation's body is a read.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["id", "enabled"],
+                "properties": {
+                  "id": { "type": "string", "description": "The printer's device id." },
+                  "enabled": { "type": "boolean", "description": "Whether this extension should index that printer." }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The caller's printer list, unchanged in shape and filtered to what this caller may see.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/NoPrincipal" },
+          "403": { "$ref": "#/components/responses/NotPermitted" },
+          "404": { "$ref": "#/components/responses/PrinterNotFound" },
+          "409": { "$ref": "#/components/responses/SettingExcludesPrinter" },
+          "503": { "$ref": "#/components/responses/FleetUnavailable" }
+        }
+      }
+    },
+    "/files": {
+      "get": {
+        "operationId": "listFiles",
+        "summary": "The grid: every indexed file this caller may see",
+        "description": "One page of 25 files, filtered, sorted and paged, over the index of every enabled printer the caller can see. The query is matched against the display name only: a case-insensitive substring, or one glob over the whole name when it carries * or ?. Unknown or unparseable values fall back to their default rather than refusing the request, so a hand-edited URL still draws a grid. The answer carries the count line's own figures, so one request draws the grid and its count.",
+        "parameters": [
+          { "name": "q", "in": "query", "required": false, "description": "The search text: a substring, or a glob when it carries * or ?.", "schema": { "type": "string" } },
+          { "name": "material", "in": "query", "required": false, "description": "A comma list of materials, or none for the files whose name carries one that is not in the list.", "schema": { "type": "string" } },
+          { "name": "modified", "in": "query", "required": false, "description": "7d, 30d, 12m or older, measured from now.", "schema": { "type": "string", "enum": ["", "7d", "30d", "12m", "older"] } },
+          { "name": "last", "in": "query", "required": false, "description": "never, printed, 7d, 30d or 12m.", "schema": { "type": "string", "enum": ["", "never", "printed", "7d", "30d", "12m"] } },
+          { "name": "duration", "in": "query", "required": false, "description": "A bucket over exactly the value the duration cell shows: none, lt30, 30to120, 120to360 or gt360.", "schema": { "type": "string", "enum": ["", "none", "lt30", "30to120", "120to360", "gt360"] } },
+          { "name": "count", "in": "query", "required": false, "description": "never, once or 2plus.", "schema": { "type": "string", "enum": ["", "never", "once", "2plus"] } },
+          { "name": "printer_filter", "in": "query", "required": false, "description": "A comma list of device ids, or all. An id the caller cannot see is dropped rather than refused.", "schema": { "type": "string" } },
+          { "name": "sort", "in": "query", "required": false, "description": "One column key: filename, material, modified, last, duration or count. The default is filename ascending.", "schema": { "type": "string", "enum": ["", "filename", "material", "modified", "last", "duration", "count"] } },
+          { "name": "dir", "in": "query", "required": false, "description": "asc or desc.", "schema": { "type": "string", "enum": ["", "asc", "desc"] } },
+          { "name": "page", "in": "query", "required": false, "description": "A page number, 1-based. A missing, unparseable or out-of-range value is clamped to a real page and never refused.", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of files plus the count line's own figures: the filtered total, the page count and the index state.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/NoPrincipal" },
+          "503": { "$ref": "#/components/responses/FleetUnavailable" }
+        }
+      }
+    },
+    "/file": {
+      "get": {
+        "operationId": "getFile",
+        "summary": "One file, its slicer configuration and its print history",
+        "description": "Answers from the index alone: no device read, no folder read and no live state. The printer travels beside the path, because the same path on two printers is two files; a path with no printer is resolved only when exactly one visible printer holds it, and a path held by two answers AMBIGUOUS_PATH. The answer carries the file record, the slicer configuration in whichever of its four states applies, the file's own history rows newest first, and the confirmation nonce a print start would need.",
+        "parameters": [
+          { "name": "printer", "in": "query", "required": false, "description": "The printer's device id. An id the caller cannot see answers exactly as one that does not exist.", "schema": { "type": "string" } },
+          { "name": "path", "in": "query", "required": true, "description": "The file's path as the listing reports it, without a leading slash.", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file, its slicer configuration, its history and the printable answer with a confirmation nonce.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/NoPrincipal" },
+          "404": { "$ref": "#/components/responses/FileNotFound" },
+          "409": { "$ref": "#/components/responses/AmbiguousPath" },
+          "503": { "$ref": "#/components/responses/FleetUnavailable" }
+        }
+      }
+    },
+    "/live": {
+      "get": {
+        "operationId": "getLivePrinter",
+        "summary": "One printer as the host reports it now, and the job it is running",
+        "description": "The left pane: one device read and one jobs read as the caller, then the index. The answer carries the printer's record, the running job when there is one, and the identity of the file that job names — its printer, path and version — so the pane fetches the file's groups once per version rather than on every refresh. It reads no folder, runs no enrichment and opens no raw metadata document.",
+        "parameters": [
+          { "name": "printer", "in": "query", "required": true, "description": "The printer's device id.", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "The printer, its running job or null, and the identity of the file that job names or null.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/NoPrincipal" },
+          "404": { "$ref": "#/components/responses/PrinterNotFound" },
+          "502": { "$ref": "#/components/responses/PrinterUnreachable" },
+          "503": { "$ref": "#/components/responses/FleetUnavailable" }
+        }
+      }
+    },
+    "/printer-state": {
+      "get": {
+        "operationId": "getPrinterState",
+        "summary": "The printer's own state word, read now",
+        "description": "The details page's live state line: one device read of the printer that file belongs to, answered at the moment the line is shown and stored nowhere. A host that does not answer is a refusal naming that the state is unknown, never a stale word. This route never touches the index.",
+        "parameters": [
+          { "name": "printer", "in": "query", "required": false, "description": "The printer's device id.", "schema": { "type": "string" } },
+          { "name": "path", "in": "query", "required": true, "description": "The file's path, which resolves the printer when no printer is given.", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "The printer's own state word and when it was read.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/NoPrincipal" },
+          "404": { "$ref": "#/components/responses/FileNotFound" },
+          "409": { "$ref": "#/components/responses/AmbiguousPath" },
+          "502": { "$ref": "#/components/responses/PrinterUnreachable" }
+        }
+      }
+    },
+    "/thumbnail": {
+      "get": {
+        "operationId": "getFileThumbnail",
+        "summary": "The preview picture the printer renders from one file",
+        "description": "Relays the picture from the printer's own PrusaLink to a caller who may view that printer, so a viewer carrying only observe sees the preview. No image bytes are stored: the picture exists for the in-flight response only. A 404 from PrusaLink after a successful resolve means this file has no picture; a resolve that fails is a refusal, never an absence. Where PrusaLink is not configured for this printer the route answers PREVIEW_UNAVAILABLE and the bundle's image element asks the host's own device thumbnail route with the caller's session.",
+        "parameters": [
+          { "name": "printer", "in": "query", "required": false, "description": "The printer's device id.", "schema": { "type": "string" } },
+          { "name": "path", "in": "query", "required": true, "description": "The file's path.", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "The picture, with the content type the printer reported and no-store on the response.",
+            "content": {
+              "image/png": {
+                "schema": { "type": "string", "contentEncoding": "binary" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/NoPrincipal" },
+          "404": { "$ref": "#/components/responses/NoThumbnail" },
+          "409": { "$ref": "#/components/responses/AmbiguousPath" },
+          "503": { "$ref": "#/components/responses/PreviewUnavailable" }
+        }
+      }
+    },
+    "/print": {
+      "post": {
+        "operationId": "startPrint",
+        "summary": "Start one print, behind a confirmation",
+        "description": "Sends one print command for a file already on the printer, and sends it only after a confirmation the same caller opened: the nonce carries the caller, the printer, the path and the file's version, expires after five minutes and is spent once. The module's own resource check runs first, then the module's grant on that printer, then the caller's operate right on it, then the printer's own guard is re-read at the send. A refusal quotes the printer's own state word, and a file that has gone from the stick is reported as that rather than as a printer fault. There is no retry: one press, one command.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["printer", "path", "nonce"],
+                "properties": {
+                  "printer": { "type": "string", "description": "The printer's device id." },
+                  "path": { "type": "string", "description": "The file's path on that printer." },
+                  "nonce": { "type": "string", "description": "The confirmation nonce a read of that file issued." }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "What the printer reports after the send: the outcome, the state word read back, the host's job id and the printer's own job number.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/NoPrincipal" },
+          "403": { "$ref": "#/components/responses/NotPermitted" },
+          "404": { "$ref": "#/components/responses/PrinterNotFound" },
+          "409": { "$ref": "#/components/responses/PrintRefused" },
+          "502": { "$ref": "#/components/responses/PrinterUnreachable" }
+        }
+      }
+    },
+    "/reindex": {
+      "post": {
+        "operationId": "reindex",
+        "summary": "Queue a full pass over the printers this caller may see",
+        "description": "The operator's rebuild trigger. Behind the module's own operate_resource check, so a viewer is refused; it queues a full pass for every enabled printer the caller can see, or for the one named, and writes nothing to any printer. A request naming a printer that is not enabled is refused and queues nothing.",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "printer": { "type": "string", "description": "One printer's device id, or absent for every enabled printer the caller can see." }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The printers a pass was queued for, and when each was queued.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/NoPrincipal" },
+          "403": { "$ref": "#/components/responses/NotPermitted" },
+          "404": { "$ref": "#/components/responses/PrinterNotFound" },
+          "409": { "$ref": "#/components/responses/PrinterNotEnabled" }
+        }
+      }
+    },
+    "/status": {
+      "get": {
+        "operationId": "getStatus",
+        "summary": "The module's counters, per printer and across the fleet",
+        "description": "The instrument an operator reads to answer whether the module downloaded their files: PrusaLink requests and bytes separated by source, the raw metadata documents held, files and folders indexed, the last completed read and sweep, the enrichment queue depth, and whether enrichment is on and why not. Counters are cumulative since the module started, and every figure is computed over the printers this caller can see. No file content, no path and no credential is carried.",
+        "responses": {
+          "200": {
+            "description": "The build, one row per enabled printer the caller can see, and the fleet's totals.",
+            "content": {
+              "application/json": {
+                "schema": { "type": "object" }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/NoPrincipal" },
+          "503": { "$ref": "#/components/responses/FleetUnavailable" }
+        }
+      }
+    }
+  },
+  "components": {
+    "responses": {
+      "NoPrincipal": {
+        "description": "The host named nobody, and every route here answers a person.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "NotPermitted": {
+        "description": "The caller may not act on this module, or on that printer.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "PrinterNotFound": {
+        "description": "No printer by that id that this caller may see: an invisible printer and one that does not exist answer identically.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "FileNotFound": {
+        "description": "No file at that path on any printer this caller may see.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "AmbiguousPath": {
+        "description": "The path is held by more than one visible printer and no printer was given.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "NoThumbnail": {
+        "description": "The printer answered that this file carries no preview.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "PreviewUnavailable": {
+        "description": "The preview cannot be fetched by this module: PrusaLink is not configured for that printer, or the resolve failed.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "PrintRefused": {
+        "description": "The printer's own guard refused the state it reported, or the file is no longer on the stick.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "PrinterNotEnabled": {
+        "description": "That printer is not enabled for this extension, so a pass was not queued.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "SettingExcludesPrinter": {
+        "description": "The printer setting names another printer, so this one cannot be switched on.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "PrinterUnreachable": {
+        "description": "The printer did not answer, so what it is doing is unknown.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      },
+      "FleetUnavailable": {
+        "description": "The server could not answer which printers this caller may see, so the request is refused rather than widened.",
+        "content": { "application/problem+json": { "schema": { "$ref": "#/components/schemas/Problem" } } }
+      }
+    },
+    "schemas": {
+      "Problem": {
+        "type": "object",
+        "description": "One refusal: a registered code, its English title, the detail, and whether sending it again can work.",
+        "properties": {
+          "type": { "type": "string" },
+          "title": { "type": "string" },
+          "status": { "type": "integer" },
+          "detail": { "type": "string" },
+          "code": { "type": "string" }
+        }
+      }
+    }
+  }
+}
