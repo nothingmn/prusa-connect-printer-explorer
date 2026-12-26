@@ -60,7 +60,7 @@ One record per printer and file path. Folders are recorded separately (§10) and
 | `tools_used` | integer array | deep read | The distinct tool numbers seen. Null unless a deep read ran. |
 | `raw_doc` | string or null | derived | The relative name of the raw metadata document (§7.4), or null when none exists. |
 | `sha256` | string or null | full read | The whole-file SHA-256, present only when a full download already happened for that file during the deep pass and was hashed as it was read (§7.6). Null otherwise, and never fetched just to be hashed. |
-| `has_thumbnail` | enum `unknown` / `present` / `absent` | thumbnail route, details page only | A **cached hint**, learned the first time the details page asks that printer for the image; `unknown` until then. Never probed during indexing and never probed to fill a grid page (§6). |
+| `has_thumbnail` | enum `unknown` / `present` / `absent` | thumbnail route, details page only | A **cached hint**, learned the first time the details page asks that printer for the image; `unknown` until then. It lives **in memory** and is never written into the index document (§6). Never probed during indexing and never probed to fill a grid page. |
 | `times_printed` | integer | history | Count of distinct **terminal** job ids joined to this file after dedupe (§4.1, §5). A job that is printing now is not counted. |
 | `last_printed_at` | timestamp or null | history | `started` of the newest joined job. |
 | `last_outcome` | enum or null | history | `outcome` of the newest joined job: `finished`, `failed`, `cancelled`, `unknown`. |
@@ -122,7 +122,7 @@ One record per job row returned by the server's job history for the indexed prin
 
 | Field | Type | Source | Derivation |
 | --- | --- | --- | --- |
-| `job_id` | string | job row | The device job id. The dedupe key. |
+| `job_id` | string | job row `id` | **The job's own identity: the version 7 UUID the host gives each print (`Job.ID`). The dedupe key.** Not the printer's job number, which a machine reuses after a reset. |
 | `started` | timestamp, UTC | job row | Verbatim. |
 | `ended` | timestamp, UTC or null | job row | Verbatim. |
 | `state` | string | job row | The printer's own state word for the job, e.g. `PRINTING`, `FINISHED`. |
@@ -132,10 +132,18 @@ One record per job row returned by the server's job history for the indexed prin
 | `display_name` | string | job row | Verbatim. |
 | `matched_path` | string or null | derived | The file record this job belongs to, or null when nothing matched (§4.2). |
 | `match_kind` | enum `folder+short` / `display` / `none` | derived | Which rule matched. |
+| `device_job_id` | string | job row `device_job_id` | The printer's own job number, shown and never keyed on: it is what the printer's screen displays, and it is **not unique** — a machine reuses its numbers after a reset. The details history grid's *Job* column shows this value. |
 
 ### 4.1 Dedupe rule
 
-- Rows are grouped by `job_id`. One `job_id` produces one record.
+- Rows are grouped by `job_id` — **the host's UUID for the print**, not the printer's job number. The SDK
+  says of the number that "it is not unique: a machine reuses its numbers after a reset", so keying on it
+  would merge two different prints into one record and make `times_printed`, `last_printed_at`,
+  `last_duration_seconds` and `total_print_seconds` wrong at once. The number is kept as `device_job_id`
+  and displayed; the UUID is the key (DSG-04). One `job_id` produces one record.
+- The rows are read **paged, and completely, before this rule runs**: the job-history call answers 50 rows
+  by default with no total, so a single call would dedupe — and aggregate — over a fraction of a printer's
+  history. Every page is read until the cursor comes back empty (DSG-05).
 - When a group holds both a terminal row and a non-terminal row, **the terminal row wins**: a row whose
   `outcome` is `finished`, `failed` or `cancelled`, or whose `state` is not `PRINTING`, replaces one that
   reads `PRINTING` with `outcome: unknown` and `ended == started`. That shape is a phantom row the
@@ -170,7 +178,10 @@ order:
   line on the Explorer's count area (FR-21); no file's page shows another file's rows.
 - The join never crosses printers: a job row belongs to the printer it was listed for, and a row from
   one printer's history is matched only against that printer's files.
-- In the measured order: 107 rows dedupe to **102 distinct job ids**, which join to **53 files**.
+- In the measured order: 107 rows dedupe to **102 distinct job ids**, which join to **53 files**. The 102 was
+  measured under the printer's job number; it is re-derived under the UUID key on the same 107 rows during
+  the acceptance run and recorded in `docs/acceptance-0.1.0.md`. If the number changes, this figure is
+  corrected — the key is not.
 
 ## 5. Derived aggregates
 
@@ -196,21 +207,25 @@ render time.
 - **The browser's own image request decides presence.** A placeholder appears when that request comes
   back 404 or the image fails to load — exactly the FR-32 behaviour — so nothing in the module waits on
   a probe to decide what to draw.
-- The module serves the image itself, from `GET /thumbnail?path=` (FR-91): it checks that the caller may
-  view that printer, then fetches the device thumbnail route as the module — which holds the
-  per-printer operate grant — and relays the bytes in the response. That route exists because a viewer
-  holds only `observe` and could not fetch the device route at all, and the preview is one of the
-  operator's explicit requirements.
-- **No image bytes are stored.** Not in the index, not on disk, not in a log: the image is held only
-  for the in-flight response.
-- `has_thumbnail` is a **cached hint**, learned the first time the details page asks, and never a value
-  the grid depends on. It is `unknown` until then.
+- **The module serves the picture first, from `GET /thumbnail?printer=&path=` (FR-91):** it checks that the
+  caller may **view** that printer, fetches the picture from the same printer's PrusaLink as the module —
+  which holds the per-printer operate grant — and relays the bytes in the response. That route exists
+  because a viewer holds only `observe`, and the preview is one of the operator's explicit requirements.
+- **Where PrusaLink is not configured for that printer, the module answers `PREVIEW_UNAVAILABLE` and the
+  browser asks the host's device thumbnail route directly, with the caller's own session** (PMC-02): an
+  operator sees the picture, and a viewer sees a placeholder naming the reason — the operator permission on
+  that printer, or a PrusaLink connection. The module never proxies that request and never sees the bytes.
+- **Only a 404 from the source, after a successful resolve, means *no picture*.** A 5xx or a timeout is a
+  failure, never an absence: `has_thumbnail` stays as it was and the page draws the failure placeholder.
+- **No image bytes are stored.** Not in the index, not on disk, not in a log: the image is held only for
+  the in-flight response.
+- `has_thumbnail` is a **cached hint**, learned the first time the details page asks, and never a value the
+  grid depends on. It is `unknown` until then, it lives **in memory** behind its own mutex, and it is never
+  written into `index.json`: a read route that rewrote the published document would break FR-97's immutable
+  snapshot and rewrite a ~1 MB index up to 25 times per page view (DSG-11).
 - Nothing is probed while indexing: probing 1,248 files would add 1,248 requests to a walk that already
   costs 476, for a value only the visible rows need. A page view issues at most the 25 image requests
   the browser itself makes, and none of them is the module's (NFR-4).
-- A 404 is `core.storage/NO_THUMBNAIL` and the only answer that means *no picture*; it is relayed as
-  404. A 5xx or a timeout is a failure, never an absence: `has_thumbnail` stays `unknown` and the page
-  draws the placeholder with its failure text.
 
 ## 7. Deep metadata from inside the file
 
@@ -426,12 +441,18 @@ one printer's failure never touches another's (FR-109).
 | `files` | The file records of §2, one per path on this printer. |
 | `history` | The deduped history records of §4 for this printer. |
 | `history_unmatched` | Count of this printer's history rows with `matched_path: null`. |
-| `enrich_queue` | This printer's file versions still to be deep-read, in order, with the bytes spent so far today. |
+| `enrich_queue` | This printer's file versions still to be deep-read, in order, with the bytes spent so far today. **Held in `printers/<id>/enrich.json` beside the index, not in it**, and written by the enrichment worker alone: two whole-document writers on one file is a race with no defined winner, and one writer per document is the only version that is safe (DSG-12). The snapshot carries a copy for answers. |
 | `storage_state`, `connection_state` | `mounted` / `absent` (FR-93) and `connected` / `not answering`, as last observed. |
 
 Beside the index documents sit the module's own small files, none of which is an index: `enabled.json`
-(the enabled flag per device id, FR-108), `materials.json` and `printer-models.json` (the two name lists
+(the enabled flag per device id, FR-108 — **absence means enabled**, and only an operator's "off" is ever
+written, so an empty data directory indexes every printer the caller can see), `materials.json` and
+`printer-models.json` (the two name lists
 of §3), and each printer's `meta/` directory (the raw documents of §7.4).
+
+**A `printer` setting that excludes a device removes that printer's document**, and the removal happens at
+start-up after the settings are decoded — one log line per removed document — so a narrowed setting cannot
+leave an excluded printer's rows being served (FR-77).
 
 Size, for the measured tree: 1,248 file records at roughly **500 bytes each** is under 1 MB of JSON and
 a few MiB resident after decode — **per printer**. NFR-1's 48 MiB ceiling covers the sum across every
@@ -453,8 +474,10 @@ so they live for the length of a response and are stored nowhere:
 | The `printing now` marker beside a count | the same job row | the count itself stays the index's own |
 
 `/live` and `/printer-state` answer from these and from the index; they read no printer's folders and run
-no enrichment (FR-105). A value the host does not report is not invented: the pane says it is not
-reported.
+no enrichment (FR-105). **`/live` answers with the printer record, the running job, and the file's
+identity only** — `printer_id`, `path`, `version` — so the left pane fetches the file's groups, slicer
+configuration and history from `/file` once per version rather than 24 times a minute (DSG-13). A value the
+host does not report is not invented: the pane says it is not reported.
 
 ## 12. Measured live facts (background)
 
@@ -520,8 +543,9 @@ download.
   content is cached, copied to a host storage, or logged.
 - **A content hash for a file that was not read.** `sha256` exists only where a deep read already
   happened, because producing it any other way means a download for no other purpose (§7.6).
-- **A thumbnail image.** `has_thumbnail` is a cached hint and nothing more; the module relays the image
-  from the device route on its own `/thumbnail` route and stores no bytes (§6).
+- **A thumbnail image.** `has_thumbnail` is a cached hint and nothing more, held in memory; the module
+  relays the picture from PrusaLink on its own `/thumbnail` route, or the browser fetches the host's device
+  route itself when PrusaLink is unconfigured, and no bytes are stored either way (§6, PMC-02).
 - **A fixed schema for the slicer configuration.** It is a map (§7.3). Adding a named field for one
   setting is a change to this document first.
 - **The printer's live state.** Read for the left pane and the details page's state line, shown as the

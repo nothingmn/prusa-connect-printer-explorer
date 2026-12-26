@@ -20,12 +20,19 @@ neither leaves the module's page.
 | --- | --- | --- |
 | Explorer (the default landing page) | `#/` | The module's entry in the host's navigation; it is the route the bundle opens with |
 | Explorer with a printer live | `#/?printer=<the printer's device id>` | Choosing a printer in the left pane |
-| File details | `#/details?path=<the file's path, URL-encoded>` | **View Details** on a row, or a direct link |
+| File details | `#/details?printer=<the printer's device id>&path=<the file's path, URL-encoded>` | **View Details** on a row, or a direct link |
+
+The details route carries the printer as well as the path because the same path on two printers is two
+files (FR-4), so a path alone does not name one (FR-42, FR-46). A hash with a path and no printer still
+opens when exactly one visible printer holds that path; where two do, the page draws its not-found
+statement with the control back to the grid rather than guessing.
 
 Both are **hash routes of the single-page bundle**, not module registrations. The host serves the
 bundle at its declared `ui.entry` path, the module registers no catch-all, and the bundle resolves
-`#/…` itself once the page has loaded — so a deep link to `#/details?path=…` works and the OpenAPI
-path set stays exactly the nine registrations listed in §6. Both screens read their state from the
+`#/…` itself once the page has loaded — so a deep link to
+`#/details?printer=<id>&path=…` works and the OpenAPI
+path set stays exactly the nine paths of §6 (ten registrations, since `/printers` carries two). Both screens
+read their state from the
 URL, so a reload, a shared link and the browser's back button all land on the same screen with the
 same content. Neither screen navigates outside the module's page, and neither opens the host's own
 device pages or a PrusaLink page.
@@ -108,7 +115,8 @@ bands plus the two controls it already had.
     the only signal.
 - The row is a button, not a link: activating it writes `printer=<device id>` into the URL and redraws
   the live view at once, without waiting for the next refresh. The selected row is marked with a left
-  border and `aria-selected="true"` (FR-101).
+  border **and** `aria-current="true"` (FR-101): `aria-selected` is not a valid state on a button, so the
+  border is the visual mark and `aria-current` is the programmatic one.
 - The switch is disabled, with its reason in its title, when the caller may not operate that printer —
   the switch is an operator action, not a viewer's (FR-108). The row still selects normally.
 - Rows are ordered by name, case-insensitive, ascending. A printing printer is **not** moved to the
@@ -143,9 +151,12 @@ is written out in words; none is a blank area (FR-102 to FR-104).
 | **Stick out** | `device.storages.changed` reported the mount gone | Name, the printer's state word, `the USB stick is out, so its files cannot be read`, and the last index line. Nothing about a file (FR-104, FR-93). |
 
 - A refresh replaces bands B and C in place. Their height may change; the right pane and the paging
-  band must not move because of it.
-- The live thumbnail is fetched from the module's own `/thumbnail` route (FR-91) at 240 px wide, and
-  every placeholder rule of §4.2 applies unchanged.
+  band must not move because of it. **Band C is fetched once per file version:** the live answer carries
+  the printing job, the printer's record and the file's identity — `printer_id`, `path`, `version` — so
+  the pane asks `/file?printer=&path=` when the version changes and reuses that answer while the same
+  file prints, rather than re-reading a file's history every 2.5 s (DSG-13).
+- The live thumbnail is fetched from the module's own `/thumbnail?printer=&path=` route (FR-91) at 240 px
+  wide, and every placeholder rule of §4.2 applies unchanged.
 - The print history in band C is the grid of §4.6 with the same five columns, newest first and
   uncapped; at the pane's width its columns truncate rather than introducing a scrollbar of its own.
 - A running job whose file is not in the index: band B names the job's own file, and band C says
@@ -262,14 +273,17 @@ The sort control is the header cell itself, a button carrying the column name an
 
 - One sort key at a time (FR-23). Activating a header that is not the key sorts that column ascending.
   Activating the current key toggles ascending to descending and back.
-- **Default sort:** filename ascending, case-insensitive on the display name, ties broken by printer
-  name, then folder path, then path (FR-24). The default is not written into the URL, so a bare URL
-  always means the default.
+- **Default sort:** filename ascending, case-insensitive on the display name, ties broken by folder path
+  and then by path (FR-24). The default is not written into the URL, so a bare URL always means the
+  default. **FR-24 is the requirement, and an earlier draft of this section's "ties broken by printer
+  name, then folder path" is superseded by it (DSG-29):** with a fleet, the only thing that orders two
+  printers' rows against each other is which printers the caller filtered to, and a printer-name tie-break
+  would silently reorder two identical file names by a value the filename column does not even show.
 - Sort is applied to the filtered set before paging, and changing it returns to page 1 (FR-26).
 
 | Column | Sort key | Files with no value |
 | --- | --- | --- |
-| filename | `display_name`, case-folded, then printer name, then `folder`, then `path` | never absent |
+| filename | `display_name`, case-folded, then `folder`, then `path` | never absent |
 | material | `material`, case-folded, alphabetical | sort last in both directions |
 | modified | `modified` as an instant | never absent |
 | last printed | `last_printed_at` as an instant | `never` sorts last in both directions |
@@ -299,7 +313,7 @@ Exactly two controls per row, and nothing else in the row is interactive except 
 | Control | Form | Behaviour |
 | --- | --- | --- |
 | **Start Print** | Button, primary weight | Opens the confirmation of §4.7 for that row's file and that row's printer. Sends nothing until confirmed. Shown disabled, with the reason in its title and a plain line beside it, in each of the five cases of FR-44: the caller may not operate that printer (`this account may not start prints`), the grant is missing (`the module has no operator grant on this printer`), the printer is not connected (`the printer is not answering`), a job is running or the printer's own guard refuses a start (`the printer reports PRINTING`), or the file is not a print job (`this file is not a print job`). |
-| **View Details** | Link | Navigates to `#/details?path=<that file's path>`. Keyboard reachable, opens in the same tab on a plain click, and can be opened in a new tab from the keyboard or a middle click (FR-42). |
+| **View Details** | Link | Navigates to `#/details?printer=<that row's printer id>&path=<that file's path>`. Keyboard reachable, opens in the same tab on a plain click, and can be opened in a new tab from the keyboard or a middle click (FR-42). |
 
 The row itself is not clickable. There is no overflow menu, no context menu, no selection checkbox
 and no other action hidden behind a control (FR-45).
@@ -336,7 +350,7 @@ the list is how the operator reaches a printer that is in trouble.
 | `duration` | `none`, `lt30`, `30to120`, `120to360`, `gt360` | `duration=120to360` |
 | `count` | `never`, `once`, `2plus` | `count=2plus` |
 | `printer` | the left pane's selected printer, by device id | `printer=8f31c2` |
-| `printer_filter` | the grid's printer narrowing: `all`, or one device id | `printer_filter=8f31c2` |
+| `printer_filter` | the grid's printer narrowing: a comma list of device ids, or `all` | `printer_filter=8f31c2,4b19aa` |
 | `sort` | a column key: `filename`, `material`, `modified`, `last`, `duration`, `count` | `sort=last` |
 | `dir` | `asc` or `desc` | `dir=desc` |
 | `page` | a page number, 1-based | `page=3` |
@@ -347,6 +361,11 @@ Absent parameters mean their defaults, so `#/` is the default view; a missing `p
 it and the live pane draws its no-printer state — so a hand-edited URL cannot confirm that a hidden
 printer exists (FR-68, FR-107). Browser back and forward move between states of this screen; returning
 from the details page restores the query, filters, sort, page and selected printer exactly (FR-50).
+
+**`printer_filter` is a comma list, and the single-id form is superseded.** `printer_filter=id1,id2`
+reproduces a two-printer selection across a reload and a shared link, which a one-id value could not;
+`all` (or no parameter) means every visible printer, and an id the caller cannot see — or that no longer
+exists — is dropped rather than refused, so a stale link still draws a grid (DSG-21, FR-21).
 
 ## 4. Screen 2 — File details
 
@@ -398,10 +417,15 @@ from the details page restores the query, filters, sort, page and selected print
 - `has_thumbnail: absent` → a placeholder box of the same 320 px width and 177 px height, centred
   text `no preview`, caption `This file has no preview`. A firmware file is the common case.
 - `has_thumbnail: unknown` → the placeholder box until the answer arrives; the box never changes size.
-- The image is fetched from the module's own `/thumbnail?path=` route, which checks that the caller may
-  view that printer and then fetches the image from the host as the module itself — so a viewer who
-  cannot operate the printer still sees the preview (FR-91). The module relays it and stores nothing;
-  no image bytes are kept (data model §6).
+- **A refused or unavailable preview names its reason, and it is never drawn as "no preview".** The image
+  is fetched from the module's own `/thumbnail?printer=&path=` route, which checks that the caller may
+  **view** that printer and relays the picture from the printer's PrusaLink — so a viewer who cannot
+  operate the printer still sees it (FR-91). Where PrusaLink is not configured for that printer the module
+  answers `PREVIEW_UNAVAILABLE` and the image element asks the host's device thumbnail route directly with
+  the caller's own session: an operator sees the picture, and a viewer gets 403 or 401 and the placeholder
+  reads `this preview needs the operator permission on this printer, or a PrusaLink connection` (PMC-02).
+  A transient failure reads `the preview could not be loaded`. Only a 404 from the source means
+  `no preview`.
 
 ### 4.3 The four groups
 
@@ -532,7 +556,7 @@ Rules for the cells:
 | 2 | Ended | `YYYY-MM-DD HH:MM`, or an em dash when the record has no end |
 | 3 | Duration | `8h 41m`, or an em dash when the record carries none (a record whose end equals its start has no duration) |
 | 4 | Outcome | the word: `finished`, `failed`, `cancelled`, `unknown`. `unknown` is never styled as an error. |
-| 5 | Job | the job id, monospace, selectable |
+| 5 | Job | the printer's own job number (`device_job_id`), monospace, selectable — the number the printer's own screen shows. The job's UUID (`job_id`) is the record's key and is not drawn; a machine reuses numbers, so the number is a label and the UUID is the identity (data model §4). |
 
 - The grid shows every record the index holds for the file — no cap, no "showing the newest 50"
   line. The measured maximum is a handful of rows per file, and the count line already states the
@@ -605,7 +629,8 @@ re-reads the printer before it sends again (FR-57).
 **After the dialog closes.**
 
 - The details page's identity block gains one status line under the heading: `The printer reports
-  PRINTING as of 19:52.` It is a **second call**, `GET /printer-state?path=<path>` — one device read per
+  PRINTING as of 19:52.` It is a **second call**, `GET /printer-state?printer=<id>&path=<path>` — one device
+  read per
   details view, answered at the moment the line is shown and never stored in the index (FR-92). When
   that call fails the line reads `The printer did not answer, so its state is unknown.`
 - The Explorer's right pane is unchanged by starting a print. **Last printed** and **Count** move when
@@ -649,13 +674,19 @@ module's registrations (MR-13); the screens themselves are hash routes of the bu
 | Explorer left pane: a row's enabled switch | `/printers` with the printer id and its new flag | POST |
 | Explorer left pane: the live view, on selection and every 2.5 s | `/live?printer=<id>` | GET |
 | Explorer right pane: query, filters, printer filter, sort, page | `/files` | GET |
-| Row thumbnails, and the live pane's preview | `/thumbnail?path=<path>` | GET |
-| Count line's index state, unmatched-history line and the counters | `/status` | GET |
-| File details: all fields and the history | `/file?path=<path>` | GET |
-| File details: the live state line | `/printer-state?path=<path>` | GET |
-| Start Print: the confirmation's send | `/print` with the file's path | POST |
+| Row thumbnails, and the live pane's preview | `/thumbnail?printer=<id>&path=<path>` | GET |
+| File details: all fields and the history | `/file?printer=<id>&path=<path>` | GET |
+| File details: the live state line | `/printer-state?printer=<id>&path=<path>` | GET |
+| Start Print: the confirmation's send | `/print` with the printer's id, the file's path and the nonce | POST |
 | No screen control | `/reindex` — the operator's rebuild trigger, refused without the operate class | POST |
 | No screen control | `/openapi.json` — the host serves the fragment for client generators | — |
+
+**The count line is not a `/status` call.** It is drawn from `/files`' own `index` block — the files, the
+build state, the last completed read and the unmatched-history count arrive with the grid — and `/status`
+is not consumed by the bundle at all. An earlier draft of this table mapped the count line to `/status`;
+that mapping is **superseded** (DSG-30), and the bundle consumes neither `/status` nor `/reindex`. Both are
+still registered, still checked, and still part of the module's surface for whoever calls them directly
+(FR-71).
 
 ## 7. The decisions this document is built to
 
@@ -678,3 +709,13 @@ Nothing here is open. Each line is a ruling that shapes a layout, recorded in fu
   bottom of the page (§4.5, §4.6).
 - **The deep read's order and its ceiling** (OQ-9): history first, then modified descending, and a file
   larger than a whole day's budget is skipped and says so on its own page (§4.5).
+- **The preview's two sources** (PMC-02): the module relays it from PrusaLink when that printer has one,
+  and the browser asks the host's own device route when it does not — so an operator sees the picture and a
+  viewer sees the reason, never a blank failure (§4.2, DSG-22).
+- **The printer travels with the path** (DSG-06): `#/details?printer=<id>&path=<path>`, and the three
+  parameterised routes take `printer=` beside `path`, because a path alone is ambiguous on a fleet (§1).
+- **The count line comes from `/files`** (DSG-30), not `/status`; the bundle consumes neither `/status` nor
+  `/reindex` (§6).
+- **A two-printer filter is a comma list** (DSG-21), and the default sort's ties break on folder then path
+  (DSG-29) — both stated above so a reload or a shared link reproduces exactly what was on screen (§3.7,
+  §3.11).
