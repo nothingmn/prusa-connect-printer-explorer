@@ -60,6 +60,7 @@ type memory struct {
 	mu      sync.Mutex
 	enrich  map[string]index.EnrichDocument
 	docs    map[string]gcode.RawDocument
+	byKey   map[string]gcode.RawDocument
 	temp    string
 	written int
 }
@@ -70,6 +71,7 @@ func newMemory(t *testing.T) *memory {
 	return &memory{
 		enrich: map[string]index.EnrichDocument{},
 		docs:   map[string]gcode.RawDocument{},
+		byKey:  map[string]gcode.RawDocument{},
 		temp:   t.TempDir(),
 	}
 }
@@ -100,9 +102,21 @@ func (m *memory) WriteDoc(printerID string, raw gcode.RawDocument) error {
 	defer m.mu.Unlock()
 
 	m.docs[printerID+"|"+raw.Path] = raw
+	m.byKey[printerID+"|"+index.VersionKeyOfVersion(raw.Version)] = raw
 	m.written++
 
 	return nil
+}
+
+// ReadDoc answers one version's stored document, which is the question PMC-08 asks of the
+// completed list: a version whose document is not whole has not been read.
+func (m *memory) ReadDoc(printerID, versionKey string) (gcode.RawDocument, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	held, present := m.byKey[printerID+"|"+versionKey]
+
+	return held, present, nil
 }
 
 func (m *memory) NewTempFile() (*os.File, error) {
@@ -231,6 +245,14 @@ func (p *printerServer) reads(path string) int {
 	return p.answered[path]
 }
 
+// serve replaces what one path answers, under the lock the handler takes before it reads the map.
+func (p *printerServer) serve(path string, body []byte) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.files[path] = body
+}
+
 // bgcodeBytes answers one .bgcode file holding one deflated metadata block.
 func bgcodeBytes(t *testing.T, payload string) []byte {
 	t.Helper()
@@ -260,6 +282,34 @@ func bgcodeBytes(t *testing.T, payload string) []byte {
 	body = binary.LittleEndian.AppendUint16(body, 0)
 	body = binary.LittleEndian.AppendUint32(body, 4096)
 	body = append(body, make([]byte, 512)...)
+
+	return body
+}
+
+// bgcodeBytesWithoutGCode answers one .bgcode file whose block chain ends after its metadata
+// block, with no G-code block: the head read has bytes and keys, and no whole metadata prefix.
+func bgcodeBytesWithoutGCode(t *testing.T, payload string) []byte {
+	t.Helper()
+
+	body := []byte("GCDE")
+	body = append(body, 1, 0, 0, 0)
+	body = append(body, 0, 0)
+
+	compressed := &bytes.Buffer{}
+	writer := zlib.NewWriter(compressed)
+
+	if _, err := writer.Write([]byte(payload)); err != nil {
+		t.Fatalf("deflate: %v", err)
+	}
+
+	_ = writer.Close()
+
+	body = binary.LittleEndian.AppendUint16(body, 2)
+	body = binary.LittleEndian.AppendUint16(body, 1)
+	body = binary.LittleEndian.AppendUint32(body, uint32(len(payload)))
+	body = binary.LittleEndian.AppendUint32(body, uint32(compressed.Len()))
+	body = binary.LittleEndian.AppendUint16(body, 0)
+	body = append(body, compressed.Bytes()...)
 
 	return body
 }
@@ -853,5 +903,145 @@ func TestAHeadReadFilesItsDocumentUnderTheRecordsVersion(t *testing.T) {
 
 	if got := index.VersionKeyOfVersion(doc.Version); got != index.VersionKey(file) {
 		t.Fatalf("the document is filed under %q, and the index prunes by %q", got, index.VersionKey(file))
+	}
+}
+
+// TestAStoredDocumentThatIsNotWholeIsReadAgain is PMC-08, and the reason the fixed reader could not
+// reach a single file on the live instance.
+//
+// A version on the completed list is never asked for again (FR-83). The list was filled by a build
+// whose reader stopped at the first block, so it held 661 versions whose documents say
+// `complete: false` with two keys — entries that were never true. The stored document decides: a
+// version whose document is not whole goes back on the queue and is read, and only a whole parse
+// returns it to the completed list.
+func TestAStoredDocumentThatIsNotWholeIsReadAgain(t *testing.T) {
+	file := bgcode(591)
+	held, store, _, printer := worker(t, file)
+
+	key := index.VersionKey(file)
+
+	// What the pre-fix build left behind: a document marked incomplete, and its version on the
+	// completed list.
+	stored := gcode.NewRawDocument(printerA, file.Path, index.Version(file))
+	stored.Source = gcode.SourceHead
+	stored.Complete = false
+	stored.Config["Produced on"] = "2025-07-27 at 19:16:22 UTC"
+
+	if err := store.WriteDoc(printerA, stored); err != nil {
+		t.Fatalf("store the document: %v", err)
+	}
+
+	doc := index.NewEnrichDocument()
+	doc.Completed = []string{key}
+
+	if err := store.WriteEnrich(printerA, doc); err != nil {
+		t.Fatalf("write the enrichment document: %v", err)
+	}
+
+	if !held.Tick(context.Background()) {
+		t.Fatal("a version whose stored document is not whole was not queued again")
+	}
+
+	if got := printer.reads("/usb/part.bgcode"); got != 1 {
+		t.Fatalf("the file was read %d times, want one: the stored document says it was never read", got)
+	}
+
+	// This printer answers a whole .bgcode, so the version is completed by that read and left alone
+	// from then on.
+	after, err := store.ReadEnrich(printerA)
+	if err != nil {
+		t.Fatalf("read the enrichment document: %v", err)
+	}
+
+	if len(after.Completed) != 1 || after.Completed[0] != key {
+		t.Fatalf("the completed list is %v, want the version this read reached the metadata of", after.Completed)
+	}
+
+	if held.Tick(context.Background()) {
+		t.Fatal("a version read again and stored whole was read a third time")
+	}
+}
+
+// TestAStoredDocumentThatIsWholeIsLeftAlone is the other half of PMC-08: the rule must not turn a
+// finished read back into work, or every read on the tree would be repeated on every start.
+func TestAStoredDocumentThatIsWholeIsLeftAlone(t *testing.T) {
+	file := bgcode(591)
+	held, store, _, printer := worker(t, file)
+
+	key := index.VersionKey(file)
+
+	stored := gcode.NewRawDocument(printerA, file.Path, index.Version(file))
+	stored.Source = gcode.SourceHead
+	stored.SawGCode = true
+	stored.Config["filament_type"] = "PLA"
+
+	if err := store.WriteDoc(printerA, stored); err != nil {
+		t.Fatalf("store the document: %v", err)
+	}
+
+	doc := index.NewEnrichDocument()
+	doc.Completed = []string{key}
+
+	if err := store.WriteEnrich(printerA, doc); err != nil {
+		t.Fatalf("write the enrichment document: %v", err)
+	}
+
+	if held.Tick(context.Background()) {
+		t.Fatal("a version whose stored document is whole was read again")
+	}
+
+	if got := printer.reads("/usb/part.bgcode"); got != 0 {
+		t.Fatalf("the file was read %d times, want none", got)
+	}
+}
+
+// TestAReadThatIsNotWholeIsNotCounted is PMC-08 at the read itself: a parse that never reached the
+// metadata prefix is stored and marked, and the version is asked for again rather than recorded as
+// read. After MaxAttempts the queue settles with the reason its page shows, so a file whose metadata
+// cannot fit in one head is not asked for on every pass for ever.
+func TestAReadThatIsNotWholeIsNotCounted(t *testing.T) {
+	file := bgcode(591)
+	held, store, _, printer := worker(t, file)
+
+	// A .bgcode whose block chain ends without a G-code block: the head read has bytes and keys, and
+	// no metadata prefix.
+	printer.serve("/usb/part.bgcode", bgcodeBytesWithoutGCode(t, "filament_type=PLA\nlayer_height=0.2\n"))
+
+	key := index.VersionKey(file)
+
+	for attempt := 1; attempt <= MaxAttempts; attempt++ {
+		if !held.Tick(context.Background()) {
+			t.Fatalf("attempt %d did not run", attempt)
+		}
+
+		after, err := store.ReadEnrich(printerA)
+		if err != nil {
+			t.Fatalf("read the enrichment document: %v", err)
+		}
+
+		if len(after.Completed) != 0 {
+			t.Fatalf("attempt %d counted as a read: %v", attempt, after.Completed)
+		}
+	}
+
+	if got := printer.reads("/usb/part.bgcode"); got != MaxAttempts {
+		t.Fatalf("the file was asked for %d times, want %d", got, MaxAttempts)
+	}
+
+	after, err := store.ReadEnrich(printerA)
+	if err != nil {
+		t.Fatalf("read the enrichment document: %v", err)
+	}
+
+	if after.Skipped[key] == "" {
+		t.Fatalf("the version is not recorded as skipped after %d attempts: %+v", MaxAttempts, after)
+	}
+
+	if len(after.Queue) != 0 {
+		t.Fatalf("the queue still carries %+v", after.Queue)
+	}
+
+	if held.Tick(context.Background()) {
+		t.Fatal("a version skipped after its attempts were spent was read again")
 	}
 }

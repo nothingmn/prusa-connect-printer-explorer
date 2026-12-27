@@ -252,3 +252,23 @@ func treeOf(t *testing.T) string {
 
 	return held.String()
 }
+
+// TestTheSwapWaitsForTheDeepReads is FR-121's third condition, and the wiring it depends on: a
+// staged generation is swapped in only when every eligible `.bgcode` version in it has been read.
+//
+// The walk asks one question — `DeepDone` — and the enrichment worker answers it. A scheduler
+// built without it answers itself yes (`internal/walk/pass.go`: a nil gate returns true), so a
+// rebuild goes live with none of its files opened and every page draws a file whose settings were
+// never read. That is what this build did until this test existed: the gate was never passed in.
+func TestTheSwapWaitsForTheDeepReads(t *testing.T) {
+	source, err := os.ReadFile("main.go")
+	if err != nil {
+		t.Fatalf("read main.go: %v", err)
+	}
+
+	for _, wanted := range []string{"DeepDone:", "next.enrich.Complete"} {
+		if !strings.Contains(string(source), wanted) {
+			t.Fatalf("main.go does not carry %q: a staged generation would swap in before its deep reads landed", wanted)
+		}
+	}
+}

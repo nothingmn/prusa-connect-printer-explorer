@@ -337,6 +337,18 @@ func start(sent Settings, grants wirerpc.Grants, reason *prusalink.OffReason) *a
 	next.walk = walk.New(next.fleet, next.store, next.publisher, walk.Options{
 		Logf:  logf,
 		Names: next.nameLists,
+		// A staged generation is swapped in only when its walk, its history **and every
+		// eligible deep read** have landed (PMC-07, FR-121). The worker is built below and
+		// assigned to `next` before the scheduler runs, so this asks it at swap time rather
+		// than at construction: without it the third condition answered itself yes, and a
+		// generation could go live with none of its files read.
+		DeepDone: func(printerID string, versions []string) bool {
+			if next.enrich == nil {
+				return false
+			}
+
+			return next.enrich.Complete(printerID, versions)
+		},
 	})
 
 	next.bridges = next.bridgeSet(sent, reason)

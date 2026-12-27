@@ -314,6 +314,7 @@ file's version:
 | `read_at`, `read_bytes` | When the read ran and how many bytes it consumed. |
 | `source` | `prusalink-head` or `prusalink-file`. |
 | `complete` | False when the read was cut short; a partial document is kept and marked, never presented as whole. |
+| `saw_gcode` | A `.bgcode` head read only: true when the block chain reached the first G-code block, which is the marker that everything before it — the printer, print and slicer blocks — has been read. |
 | `comments` | The key-to-value map from `; key = value` lines outside the config block. |
 | `config` | The key-to-value map from the `prusaslicer_config` block. |
 | `duplicates` | Keys that occurred more than once, with their count. |
@@ -324,6 +325,16 @@ These documents are loaded **on demand** by the details route and are never resi
 file record carries only `config_state`, `config_keys`, `tool_changes`, `tools_used` and `raw_doc`, so
 the grid and the page can say whether a deep read exists without touching disk. A document whose
 version no longer exists is pruned at the next build.
+
+**What counts as a read (PMC-08).** A document is *whole* when its parse is the whole of the metadata
+the file carries: `complete` is true, and — for a head read — `saw_gcode` is true, because a `.bgcode`
+chain that stopped short of the first G-code block has keys and does not have all of them. Only a whole
+document counts as the read of that version. A version whose document is not whole is not read: on the
+next pass the enrichment queue carries it again, its own page says the read stopped before the metadata
+prefix, and after three attempts it is recorded as skipped with that sentence rather than asked for on
+every pass for ever. The completed list is a cache of this answer, so a start reconciles the two: a
+version it holds whose document is not whole goes back on the queue. That is what lets a fixed reader
+reach files an earlier build stopped halfway through.
 
 ### 7.5 Provenance and disagreement
 
@@ -385,7 +396,10 @@ reads pause while a print is running.
 **The full read is best effort by design**: it is off unless the operator enables it, it stops at its
 daily budget and resumes at the next window, it remembers which file versions it completed so a
 restart does not re-read them, it pauses while a print is running, and a version that changes is
-re-queued. A file it has not reached shows `config_state: none` and the page says so.
+re-queued. A file it has not reached shows `config_state: none` and the page says so. **A remembered
+version is one whose document is whole** (§7.4): a version whose stored document is not — a read cut
+short, or a head read that stopped before the metadata prefix — is queued again rather than remembered
+as done (PMC-08).
 
 **A whole-file SHA-256 is a by-product, never a reason to fetch.** A full read hashes the bytes as they
 pass (§7.6); nothing else produces one, and a file that has not been read to its end has no hash. §14
@@ -603,7 +617,7 @@ module-data/<name>/
 | `gen/<n>/index.json` | §11's document, unchanged in shape. |
 | `gen/<n>/doc.json` | The scheduler's own record for that generation: walk state, storage and the next sweep. |
 | `gen/<n>/meta/` | §7.4's raw metadata documents, keyed by version. |
-| `enrich.json` | The enrichment queue and the completed list, **per printer**: a version that survives a rebuild is not read again, which is what makes the deep tier continuous across generations. |
+| `enrich.json` | The enrichment queue and the completed list, **per printer**: a version that survives a rebuild is not read again, which is what makes the deep tier continuous across generations. A version is on the completed list only while its `.json` document in `gen/<n>/meta/` says the read was whole (PMC-08); that document is the authority and the list is the cache, reconciled at the first pass after a start. |
 
 **What a rebuild does, in order.** It takes the next generation number (one past every generation on
 disk, so a number is never reused), creates the directory, and copies the previous generation's raw

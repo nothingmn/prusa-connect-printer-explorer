@@ -34,11 +34,13 @@ const (
 // because the worker asked a fourth time.
 const MaxAttempts = 3
 
-// The sentences the worker stores as its own off reason when a read fails in a way that
-// cannot be retried from here.
+// The sentences the worker stores as its own reason when a read cannot be counted.
 const (
 	// sentenceNoPrinter is the address naming a printer this build cannot see.
 	sentenceNoPrinter = "the PrusaLink address names a printer this module cannot see"
+	// sentenceIncomplete is a read whose document is not the whole of the file's metadata: kept
+	// and marked, asked again, and after MaxAttempts left alone with this sentence on its page.
+	sentenceIncomplete = "the read stopped before the file's metadata was whole, so it is not read again"
 )
 
 // Printer is the part of a snapshot this worker reads: which files exist, at which version,
@@ -54,6 +56,11 @@ type Store interface {
 	ReadEnrich(printerID string) (index.EnrichDocument, error)
 	WriteEnrich(printerID string, doc index.EnrichDocument) error
 	WriteDoc(printerID string, raw gcode.RawDocument) error
+	// ReadDoc answers one version's stored raw document, and false for a version no read has
+	// written. It is how the worker asks whether a version it is told was read really was
+	// (PMC-08): the completed list is a cache of that answer, and a document that is not whole
+	// disagrees with it.
+	ReadDoc(printerID, versionKey string) (gcode.RawDocument, bool, error)
 	NewTempFile() (*os.File, error)
 }
 
@@ -165,6 +172,12 @@ type Worker struct {
 	next     int
 	reads    int
 	failures int
+	// forgotten is the printers whose completed list has already been held up against the
+	// documents on disk, so that sweep runs once per printer per process (PMC-08).
+	forgotten map[string]bool
+	// wholeDocs caches one version's answer to "is its stored document whole?", keyed by printer
+	// and version, so neither the sweep nor a generation's wait re-reads a document.
+	wholeDocs map[string]bool
 }
 
 // New returns a worker over one PrusaLink client, one data directory and one snapshot
@@ -172,15 +185,17 @@ type Worker struct {
 // worker holds the reason and logs it once.
 func New(client *prusalink.Client, st Store, where Printer, options Options) *Worker {
 	held := &Worker{
-		client:   client,
-		store:    st,
-		where:    where,
-		logf:     options.Logf,
-		now:      options.Now,
-		opts:     options,
-		bound:    map[string]bool{},
-		refused:  map[string]bool{},
-		counters: map[string]*printerCounters{},
+		client:    client,
+		store:     st,
+		where:     where,
+		logf:      options.Logf,
+		now:       options.Now,
+		opts:      options,
+		bound:     map[string]bool{},
+		refused:   map[string]bool{},
+		counters:  map[string]*printerCounters{},
+		forgotten: map[string]bool{},
+		wholeDocs: map[string]bool{},
 	}
 
 	if held.logf == nil {
@@ -376,7 +391,13 @@ func (w *Worker) Complete(printerID string, versions []string) bool {
 			continue
 		}
 
-		if done[key] || doc.Skipped[key] != "" {
+		if doc.Skipped[key] != "" {
+			continue
+		}
+
+		// A version the completed list holds whose stored document is not whole has not been
+		// read: the generation waits for the read that reaches the metadata prefix (PMC-08).
+		if done[key] && w.wholeDocument(printerID, key) {
 			continue
 		}
 
@@ -384,6 +405,89 @@ func (w *Worker) Complete(printerID string, versions []string) bool {
 	}
 
 	return true
+}
+
+// wholeDocument answers whether one version's stored document is the whole of the metadata the
+// file carries, and caches the answer (PMC-08).
+//
+// A document that is not there, and a document that cannot be read, are both "no": neither is
+// evidence that the version was read, and asking a second time is cheaper than believing a
+// cache. The cache exists because a staged generation asks this question once per eligible
+// version and the sweep asks it once per completed one.
+func (w *Worker) wholeDocument(printerID, key string) bool {
+	if w.store == nil {
+		return true
+	}
+
+	cacheKey := printerID + "|" + key
+
+	w.mu.Lock()
+	held, known := w.wholeDocs[cacheKey]
+	w.mu.Unlock()
+
+	if known {
+		return held
+	}
+
+	raw, present, err := w.store.ReadDoc(printerID, key)
+	if err != nil || !present {
+		return false
+	}
+
+	whole := raw.Whole()
+	w.remember(printerID, key, whole)
+
+	return whole
+}
+
+// remember records whether one version's stored document is whole, which is what keeps a read
+// this worker has just made from being judged by the document it replaced (PMC-08).
+func (w *Worker) remember(printerID, key string, whole bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	w.wholeDocs[printerID+"|"+key] = whole
+}
+
+// forgetIncomplete takes the versions whose stored document is not a whole parse off the
+// completed list, so the queue carries them again (PMC-08).
+//
+// The completed list is a cache of "this version has been read", and a build that stopped before
+// the metadata prefix was whole wrote entries that were never true: the live instance answered
+// 661 documents with two keys each, `complete: false`, and a queue of five paths the printer no
+// longer had — a version in that list is never asked for again (FR-83), so the fixed reader could
+// not reach a single file on the stick. The stored document is the authority, and this is where
+// the two are reconciled.
+//
+// It runs once per printer per process. After it has run, a read that is not whole never enters
+// the completed list again, so there is nothing left to forget.
+func (w *Worker) forgetIncomplete(printerID string, doc *index.EnrichDocument) {
+	w.mu.Lock()
+	seen := w.forgotten[printerID]
+	w.forgotten[printerID] = true
+	w.mu.Unlock()
+
+	if seen || w.store == nil {
+		return
+	}
+
+	kept := make([]string, 0, len(doc.Completed))
+
+	for _, key := range doc.Completed {
+		if w.wholeDocument(printerID, key) {
+			kept = append(kept, key)
+		}
+	}
+
+	dropped := len(doc.Completed) - len(kept)
+	if dropped == 0 {
+		return
+	}
+
+	doc.Completed = kept
+
+	w.logf("printer=%s: %d versions were stored without reaching the metadata prefix, so they are queued again",
+		printerID, dropped)
 }
 
 // recordForKey answers the snapshot record one version key names.
@@ -560,7 +664,7 @@ func (w *Worker) readOne(ctx context.Context, printerID string) bool {
 		return false
 	}
 
-	w.rebuild(&doc, snapshot, w.prefsFor(printerID))
+	w.rebuild(printerID, &doc, snapshot, w.prefsFor(printerID))
 
 	item, ok := w.pick(&doc, printerID)
 	if !ok {
@@ -591,7 +695,11 @@ func (w *Worker) readOne(ctx context.Context, printerID string) bool {
 // rebuild makes the document's queue hold exactly the versions the snapshot still carries
 // that have not been read: a file whose version changed re-enters, and a file that left takes
 // its item with it.
-func (w *Worker) rebuild(doc *index.EnrichDocument, snapshot *index.Snapshot, prefs Prefs) {
+func (w *Worker) rebuild(printerID string, doc *index.EnrichDocument, snapshot *index.Snapshot, prefs Prefs) {
+	// A completed entry is only worth what the document behind it says (PMC-08): a version
+	// stored by a reader that stopped short of the metadata prefix goes back on the queue here.
+	w.forgetIncomplete(printerID, doc)
+
 	completed := make(map[string]bool, len(doc.Completed))
 	for _, key := range doc.Completed {
 		completed[key] = true
@@ -717,7 +825,7 @@ func (w *Worker) perform(
 	ctx context.Context, printerID string, client *prusalink.Client,
 	record index.FileRecord, item index.EnrichItem, doc *index.EnrichDocument,
 ) {
-	state, keys, sum, tools, changes, derived, err := w.read(ctx, printerID, client, record, item)
+	held, err := w.read(ctx, printerID, client, record, item)
 
 	if err != nil {
 		item.Attempts++
@@ -757,6 +865,14 @@ func (w *Worker) perform(
 		return
 	}
 
+	if !held.Whole {
+		w.incomplete(printerID, record, item, held, doc)
+
+		return
+	}
+
+	w.remember(printerID, item.VersionKey, true)
+
 	doc.Completed = append(doc.Completed, item.VersionKey)
 	delete(doc.Skipped, item.VersionKey)
 
@@ -780,57 +896,130 @@ func (w *Worker) perform(
 			PrinterID:   printerID,
 			Path:        record.Path,
 			Version:     record.Version,
-			State:       state,
-			Keys:        keys,
-			SHA256:      sum,
-			Tools:       tools,
-			ToolChanges: changes,
-			Derived:     derived,
+			State:       held.State,
+			Keys:        held.Keys,
+			SHA256:      held.SHA256,
+			Tools:       held.Tools,
+			ToolChanges: held.Changes,
+			Derived:     held.Derived,
 		})
 	}
 
-	w.logf("printer=%s file=%q: read its %s metadata (%d keys)", printerID, record.Path, item.Kind, keys)
+	w.logf("printer=%s file=%q: read its %s metadata (%d keys)", printerID, record.Path, item.Kind, held.Keys)
+}
+
+// incomplete applies a read whose document is not the whole of the file's metadata (PMC-08).
+//
+// The document is stored and marked — that has already happened — and what it does hold goes on
+// the record, so a page is never blanker for the retry. What it does not do is count as the read:
+// the version keeps its place in the queue and is asked again, because the same 64 KiB that
+// stopped a build short of the metadata prefix is enough for this reader to reach it. After
+// MaxAttempts it is skipped with the sentence its own page shows, so the queue settles rather than
+// asking a printer for ever for a file whose metadata cannot fit in one head.
+func (w *Worker) incomplete(
+	printerID string, record index.FileRecord, item index.EnrichItem, held readOutcome, doc *index.EnrichDocument,
+) {
+	item.Attempts++
+	item.LastError = sentenceIncomplete
+
+	w.remember(printerID, item.VersionKey, false)
+
+	if item.Attempts >= MaxAttempts {
+		w.skip(doc, item, sentenceIncomplete)
+	} else {
+		for at := range doc.Queue {
+			if doc.Queue[at].VersionKey == item.VersionKey {
+				doc.Queue[at] = item
+			}
+		}
+
+		w.logf("printer=%s file=%q: the read stopped before the metadata was whole (%d keys), so it is asked again",
+			printerID, record.Path, held.Keys)
+	}
+
+	w.save(printerID, *doc)
+
+	if w.opts.Applied != nil {
+		w.opts.Applied(Applied{
+			PrinterID:   printerID,
+			Path:        record.Path,
+			Version:     record.Version,
+			State:       held.State,
+			Keys:        held.Keys,
+			SHA256:      held.SHA256,
+			Tools:       held.Tools,
+			ToolChanges: held.Changes,
+			Derived:     held.Derived,
+		})
+	}
+}
+
+// readOutcome is what one read produced, before it is applied to the record.
+type readOutcome struct {
+	// State is the record's config_state after this read: head, full, or failed for a parse that
+	// is not whole.
+	State string
+	// Keys is how many keys the configuration block holds, which is the number the page counts.
+	Keys int
+	// Whole is whether the document is the whole of the metadata the file carries (PMC-08).
+	Whole   bool
+	SHA256  *string
+	Tools   []int
+	Changes *int
+	Derived Fields
 }
 
 // read makes one read and answers what the record should carry.
 func (w *Worker) read(
 	ctx context.Context, printerID string, client *prusalink.Client, record index.FileRecord, item index.EnrichItem,
-) (state string, keys int, sum *string, tools []int, changes *int, derived Fields, err error) {
+) (readOutcome, error) {
 	var raw gcode.RawDocument
 
 	var bytes int64
 
+	var err error
+
+	held := readOutcome{}
+
 	switch item.Kind {
 	case index.KindHead:
 		raw, bytes, err = client.Head(ctx, record.Path, record.SizeBytes, index.Version(record))
-		state = index.ConfigHead
+		held.State = index.ConfigHead
 	case index.KindFull:
 		raw, bytes, err = w.full(ctx, client, record.Path, record.SizeBytes, index.Version(record))
-		state = index.ConfigFull
+		held.State = index.ConfigFull
 	default:
-		return index.ConfigNone, 0, nil, nil, nil, Fields{}, fmt.Errorf("enrich: %q is not a read this worker makes", item.Kind)
+		return readOutcome{State: index.ConfigNone},
+			fmt.Errorf("enrich: %q is not a read this worker makes", item.Kind)
 	}
 
 	w.count(printerID, item.Kind, bytes, err == nil)
 
 	if err != nil {
-		return index.ConfigFailed, 0, nil, nil, nil, Fields{}, err
+		return readOutcome{State: index.ConfigFailed}, err
 	}
 
-	if !raw.Complete {
+	if !raw.Whole() {
 		// A read that was cut short is kept and marked, never presented as whole.
-		state = index.ConfigFailed
+		held.State = index.ConfigFailed
 	}
 
 	if err = w.store.WriteDoc(printerID, raw); err != nil {
-		return index.ConfigFailed, 0, nil, nil, nil, Fields{}, err
+		return readOutcome{State: index.ConfigFailed}, err
 	}
 
 	w.mu.Lock()
 	w.reads++
 	w.mu.Unlock()
 
-	return state, raw.ConfigKeys(), raw.SHA256, raw.ToolsUsedList(), raw.ToolChanges, derivedFrom(raw), nil
+	held.Keys = raw.ConfigKeys()
+	held.Whole = raw.Whole()
+	held.SHA256 = raw.SHA256
+	held.Tools = raw.ToolsUsedList()
+	held.Changes = raw.ToolChanges
+	held.Derived = derivedFrom(raw)
+
+	return held, nil
 }
 
 // derivedFrom reads the record's own fields out of one raw document.

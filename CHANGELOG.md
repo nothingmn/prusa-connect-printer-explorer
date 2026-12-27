@@ -144,6 +144,20 @@ acceptance run, and the tag is the operator's to make.
   every one (`store: a raw document names no version`) and `meta/` stayed empty
   through 1,142 reads. The version now comes in from the record, and the document is
   filed under the key the index prunes by.
+- **A read that stopped short counted as read, so a fixed reader never reached the
+  files.** A version was recorded as read when a document was stored for it, whatever
+  the document held — so 661 `.bgcode` files read by the earlier build, each with two
+  keys and `complete: false`, were never asked for again and their pages showed no
+  settings at all. A version now counts as read only when its document is the whole of
+  the file's metadata: an incomplete one goes back on the queue and is read again, and
+  after three attempts it is recorded as skipped with the sentence its page already
+  shows (`the read stopped before the file's metadata was whole, so it is not read
+  again`). `GET /status` shows the queue refilling and the head-read counters climbing
+  as it happens.
+- **A rebuilt generation could go live before its files had been read.** The swap's
+  third condition asked nothing, so a staged index was swapped in with none of its
+  `.bgcode` files read; it now waits for the head reads that reached the metadata
+  prefix.
 
 ### Not yet done
 

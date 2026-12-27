@@ -105,6 +105,27 @@ func (d RawDocument) ConfigKeys() int {
 	return len(d.Config)
 }
 
+// Whole answers whether this document is the whole of the metadata it was read for, which is
+// what "this version has been read" means (PMC-08).
+//
+// Two things make a document whole. The walk must not have run out of bytes: `complete` is
+// false on a block whose header, parameters, payload or checksum could not be read, and on a
+// `.gcode` whose configuration block never closed. And a head read must have reached the first
+// G-code block, because only that is a whole metadata prefix — a parse that stopped earlier has
+// keys too, it just does not have all of them. A document that is not whole is kept and marked,
+// never presented as the read, and never counted as one.
+func (d RawDocument) Whole() bool {
+	if !d.Complete {
+		return false
+	}
+
+	if d.Source == SourceHead {
+		return d.SawGCode
+	}
+
+	return true
+}
+
 // ToolsUsedList answers the distinct tool numbers, sorted, as a copy. It is what a
 // file record's tools_used carries after a full read.
 func (d RawDocument) ToolsUsedList() []int {
