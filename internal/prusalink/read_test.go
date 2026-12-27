@@ -150,12 +150,12 @@ func TestHeadReadReadsEveryMetadataBlock(t *testing.T) {
 		t.Fatalf("the read stopped after %d bytes, and the metadata chain is longer than one %d-byte chunk", read, HeadChunk)
 	}
 
-	if !document.PrefixWhole {
-		t.Fatal("the document does not record that the walk reached the end of the metadata")
+	if !document.SawGCode {
+		t.Fatal("the document does not record that the walk reached the G-code block")
 	}
 
 	if !document.Complete {
-		t.Fatal("a read whose block chain ended at a picture is complete: nothing was cut off")
+		t.Fatal("a read whose block chain ended at a G-code block is complete")
 	}
 
 	for _, key := range []string{
@@ -232,7 +232,7 @@ func TestACutShortHeadReadNamesItsVersion(t *testing.T) {
 		t.Fatalf("read the head: %v", err)
 	}
 
-	if document.PrefixWhole {
+	if document.SawGCode {
 		t.Fatal("a chain cut inside the slicer block read as a whole metadata prefix")
 	}
 
@@ -242,5 +242,77 @@ func TestACutShortHeadReadNamesItsVersion(t *testing.T) {
 
 	if document.Version != "v1" {
 		t.Fatalf("the cut-short document carries version %q, want the record's %q: the store refuses a document that names none", document.Version, "v1")
+	}
+}
+
+// TestAChainPastTheCeilingIsNotAWholeRead is the limit the live run measured (PMC-08). The writer puts
+// the pictures **before** the slicer block, so a print's settings sit behind its thumbnails: on the
+// reference stick a chain ran 60–150 KB and only six of 659 files reached their slicer block inside
+// the 64 KiB head.
+//
+// A file that does not fit is not a file this build can read, and it must say so rather than count as
+// read: `saw_gcode` is false, the document is stored and marked, and the version is recorded as
+// skipped with its page's own sentence. Raising the ceiling is a requirements decision (FR-88).
+func TestAChainPastTheCeilingIsNotAWholeRead(t *testing.T) {
+	slicer := "layer_height=0.2\nperimeters=3\nfill_pattern=grid\n" + strings.Repeat("# padding\n", 2400)
+	picture := strings.Repeat("\x00", 80<<10)
+
+	block := func(kind uint16, compressed bool, params, payload []byte) []byte {
+		stored := payload
+		header := make([]byte, 0, 12)
+		header = append(header, u16(kind)...)
+
+		if compressed {
+			stored = deflate(t, payload)
+			header = append(header, u16(1)...)
+			header = append(header, u32(uint32(len(payload)))...)
+			header = append(header, u32(uint32(len(stored)))...)
+		} else {
+			header = append(header, u16(0)...)
+			header = append(header, u32(uint32(len(payload)))...)
+		}
+
+		return append(append(header, params...), stored...)
+	}
+
+	body := []byte("GCDE")
+	body = append(body, 1, 0, 0, 0)
+	body = append(body, 0, 0)
+	body = append(body, block(0, false, []byte{0, 0}, []byte("Producer=PrusaSlicer 2.9.2\n"))...)
+	body = append(body, block(3, true, []byte{0, 0}, []byte("printer_model=MK4IS\nnozzle_diameter=0.4\n"))...)
+	body = append(body, block(4, true, []byte{0, 0}, []byte("filament used [g]=41.5\n"))...)
+	body = append(body, block(5, false, []byte{1, 0, 16, 0, 16, 0}, []byte(picture))...)
+	body = append(body, block(2, true, []byte{0, 0}, []byte(slicer))...)
+	body = append(body, block(1, false, nil, make([]byte, 512))...)
+
+	if len(body) <= HeadCap {
+		t.Fatalf("the fixture is %d bytes and exists to be larger than the %d-byte ceiling", len(body), HeadCap)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", itoa(len(body)))
+		_, _ = w.Write(body)
+	}))
+	defer server.Close()
+
+	document, read, err := at(t, server).Head(context.Background(), "usb/long.bgcode", int64(len(body)), "v1")
+	if err != nil {
+		t.Fatalf("read the head: %v", err)
+	}
+
+	if read > HeadCap {
+		t.Fatalf("the read pulled %d bytes, and the ceiling is %d", read, HeadCap)
+	}
+
+	if document.SawGCode {
+		t.Fatalf("a chain larger than the ceiling read as a whole prefix after %d bytes", read)
+	}
+
+	if document.Whole() {
+		t.Fatal("a document that never reached the G-code block counts as a read")
+	}
+
+	if _, present := document.Config["layer_height"]; present {
+		t.Fatal("the slicer block behind the picture was read, and the ceiling is meant to stop that")
 	}
 }

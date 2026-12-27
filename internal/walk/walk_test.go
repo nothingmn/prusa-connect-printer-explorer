@@ -1123,3 +1123,64 @@ func TestNameAndMaterialAreReadFromTheName(t *testing.T) {
 		t.Fatal("the estimate is missing")
 	}
 }
+
+// TestAPublishDuringAReadIsNotAFatalError is the crash the live run took, reported by the Go runtime
+// as `fatal error: concurrent map iteration and map write` and not by the race detector: the
+// enrichment worker publishes from its own goroutine, and `publish` built the snapshot and encoded
+// the document *outside* the lock the walk writes that document under. The module died mid-pass with
+// 650 reads in flight; the core restarted it, and about four hundred of the reads had to be counted
+// again from zero.
+//
+// The two goroutines below are exactly those two writers. Run with `-race`, which is a gate.
+func TestAPublishDuringAReadIsNotAFatalError(t *testing.T) {
+	held := newScheduler(t, printerA)
+
+	held.mount(printerA, oneUSB())
+	held.devices.answer(printerA, "usb", fileAt("usb/a.bgcode", "a.bgcode", 10))
+
+	held.tick(t)
+	held.tick(t)
+
+	record, present := held.snapshot(t, printerA).File("usb/a.bgcode")
+	if !present {
+		t.Fatal("the file is not in the snapshot")
+	}
+
+	held.mu.Lock()
+	work := held.printers[printerA]
+	held.mu.Unlock()
+
+	if work == nil {
+		t.Fatal("the printer has no work record")
+	}
+
+	var group sync.WaitGroup
+
+	group.Add(1)
+
+	go func() {
+		defer group.Done()
+
+		for at := 0; at < 200; at++ {
+			held.ApplyEnrichment(enrich.Applied{
+				PrinterID: printerA,
+				Path:      "usb/a.bgcode",
+				Version:   record.Version,
+				State:     index.ConfigHead,
+				Keys:      at,
+			})
+		}
+	}()
+
+	group.Add(1)
+
+	go func() {
+		defer group.Done()
+
+		for at := 0; at < 200; at++ {
+			held.publish(work, true)
+		}
+	}()
+
+	group.Wait()
+}

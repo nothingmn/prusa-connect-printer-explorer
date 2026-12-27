@@ -1471,6 +1471,13 @@ func (s *Scheduler) RefreshHistory(ctx context.Context, printerID string) {
 }
 
 // publish builds one immutable snapshot and stores it in one atomic step.
+//
+// Everything that reads the document happens under the one lock the walk writes it under. Building
+// the snapshot walks the document's maps and the store's own encode does too, and the enrichment
+// worker publishes from its own goroutine — so a read outside the lock is not a race a detector
+// reports and a test can wait on, it is `fatal error: concurrent map iteration and map write`, which
+// took the live module down mid-pass with 650 reads in flight (PMC-08). The lock is held for the
+// encode and the write; the answer is published after it is released.
 func (s *Scheduler) publish(work *printerWork, persist bool) {
 	enrichState := index.EnrichState{}
 
@@ -1481,22 +1488,26 @@ func (s *Scheduler) publish(work *printerWork, persist bool) {
 	}
 
 	s.mu.Lock()
+
 	doc := work.doc
 	grant := work.grant
-	s.mu.Unlock()
 
 	snapshot := index.NewSnapshot(doc, enrichState)
 	snapshot.Enabled = true
 	snapshot.Grant = grant
 
-	s.pub.Publish(work.id, snapshot)
+	var writeErr error
 
-	if !persist || s.store == nil {
-		return
+	if persist && s.store != nil {
+		writeErr = s.store.Write(work.id, doc)
 	}
 
-	if err := s.store.Write(work.id, doc); err != nil {
-		s.logf("printer=%s: the index could not be written: %v", work.id, err)
+	s.mu.Unlock()
+
+	s.pub.Publish(work.id, snapshot)
+
+	if writeErr != nil {
+		s.logf("printer=%s: the index could not be written: %v", work.id, writeErr)
 	}
 }
 

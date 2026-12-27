@@ -163,19 +163,15 @@ func TestReadBGCodeSynthetic(t *testing.T) {
 		t.Fatalf("a deflated block was not inflated: perimeters = %q", got)
 	}
 
-	// The stop is the first block that is not metadata — here the picture, whose payload is not
-	// read at all — and nothing of the G-code block is read either.
-	prefix := build(t, checksumCRC32, blocks[:4])
+	// The stop is the first G-code block, and nothing of it is read: the bytes read are
+	// exactly the prefix the same file would be without that block.
+	prefix := build(t, checksumCRC32, blocks[:5])
 	if doc.ReadBytes != int64(len(prefix)) {
-		t.Fatalf("read_bytes = %d, want the offset of the picture %d", doc.ReadBytes, len(prefix))
+		t.Fatalf("read_bytes = %d, want the offset of the G-code block %d", doc.ReadBytes, len(prefix))
 	}
 
-	if !doc.PrefixWhole {
-		t.Fatal("a chain that reached the picture does not record a whole metadata prefix")
-	}
-
-	if doc.SawGCode {
-		t.Fatal("the walk stopped at the picture, so it never reached the G-code block")
+	if !doc.SawGCode {
+		t.Fatal("a chain that reached the G-code block does not record it")
 	}
 
 	if doc.ReadBytes > 64<<10 {
@@ -354,53 +350,44 @@ func TestBGCodeMergePrecedence(t *testing.T) {
 	}
 }
 
-// TestAPictureBiggerThanTheHeadKeepsTheMetadata is the live defect PMC-08 exposed: a picture's
-// payload was read and discarded, so a .bgcode whose thumbnails are larger than its settings spent
-// the head read's whole 64 KiB on an image, never reached the G-code block that used to be the only
-// proof the prefix was whole, and answered as incomplete with two keys — while every setting sat in
-// the bytes it had already been given.
+// TestAPictureBeforeTheSlicerBlockIsStillRead is the order the writer actually produces, which the
+// live run had to measure: file, printer and print metadata, then the pictures, then the slicer
+// block with its several hundred settings, then the G-code block.
 //
-// Here the file's picture is 200 KiB and only its first 4 KiB is read: the settings are all there,
-// the prefix is recorded whole, and the walk stops at the picture's header.
-func TestAPictureBiggerThanTheHeadKeepsTheMetadata(t *testing.T) {
+// A reader that stopped at the first picture — on the assumption that the pictures come last — read
+// 24 keys of about 300 and called the document whole. This fixture is that shape, and the test holds
+// the walk through the picture to the slicer block and the G-code block beyond it.
+func TestAPictureBeforeTheSlicerBlockIsStillRead(t *testing.T) {
 	t.Parallel()
 
 	blocks := []testBlock{
 		{blockFileMetadata, compressionNone, iniParams(), []byte("printer_model=MK4F\nfilament_type=PLA\n")},
-		{blockSlicerMetadata, compressionDeflate, iniParams(), []byte("layer_height=0.2\nnozzle_diameter=0.4\n")},
+		{blockPrinterMetadata, compressionNone, iniParams(), []byte("nozzle_diameter=0.4\n")},
 		{blockPrintMetadata, compressionNone, iniParams(), []byte("estimated printing time (normal mode)=8h 44m 12s\nfilament used [g]=3.12\n")},
-		{blockThumbnail, compressionNone, thumbnailParams(), bytes.Repeat([]byte{0x7f}, 200<<10)},
+		{blockThumbnail, compressionNone, thumbnailParams(), bytes.Repeat([]byte{0x7f}, 40<<10)},
+		{blockSlicerMetadata, compressionDeflate, iniParams(), []byte("layer_height=0.2\nperimeters=2\nfill_pattern=grid\n")},
 		{blockGCode, compressionHeatshrink, nil, []byte(strings.Repeat("\xff", 32))},
 	}
 
 	file := build(t, checksumCRC32, blocks)
 
-	// Everything up to the picture's own header and parameters, and none of its payload: that is
-	// the whole metadata prefix, inside the first kilobyte of a file whose picture is 200 KiB.
-	prefix := build(t, checksumCRC32, blocks[:3])
-	head := file[:len(prefix)+blockHeaderBytes+paramBytesThumbnail]
-
-	doc, err := ReadBGCode(bytes.NewReader(head), int64(len(head)))
+	doc, err := ReadBGCode(bytes.NewReader(file), int64(len(file)))
 	if err != nil {
-		t.Fatalf("read the head: %v", err)
+		t.Fatalf("read the file: %v", err)
 	}
 
-	if !doc.PrefixWhole {
-		t.Fatal("a head ending at the picture does not record a whole metadata prefix")
+	if !doc.SawGCode {
+		t.Fatal("the walk stopped before the G-code block, so the slicer block after the picture was missed")
 	}
 
-	if !doc.Complete {
-		t.Fatal("the walk stopped at the picture by design, so nothing about it was cut short")
+	if !doc.Whole() {
+		t.Fatal("a document that reached the G-code block is not whole")
 	}
 
-	for _, wanted := range []string{"printer_model", "filament_type", "layer_height", "nozzle_diameter", "filament used [g]"} {
+	for _, wanted := range []string{"printer_model", "nozzle_diameter", "filament used [g]", "layer_height", "perimeters", "fill_pattern"} {
 		if _, present := doc.Config[wanted]; !present {
-			t.Errorf("%q is missing: the picture was read instead of the settings", wanted)
+			t.Errorf("%q is missing: the walk did not pass the picture", wanted)
 		}
-	}
-
-	if doc.ReadBytes >= int64(len(head)) {
-		t.Fatalf("read_bytes = %d, want the walk to stop at the picture rather than run out of bytes", doc.ReadBytes)
 	}
 }
 
@@ -426,7 +413,7 @@ func TestAPrefixCutInsideTheMetadataIsNotWhole(t *testing.T) {
 		t.Fatalf("read the head: %v", err)
 	}
 
-	if doc.PrefixWhole {
+	if doc.SawGCode {
 		t.Fatal("a chain cut inside the slicer block recorded a whole metadata prefix")
 	}
 

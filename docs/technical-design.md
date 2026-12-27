@@ -1728,15 +1728,16 @@ func ReadASCII(head, tail []byte, size int64) (RawDocument, error)
 ### 12.2 The `.bgcode` reader
 
 ```go
-// ReadBGCode walks the block prefix of a .bgcode file and stops at the first block that is not
-// metadata: a picture, or the G-code block.
+// ReadBGCode walks the block prefix of a .bgcode file and stops at the first G-code block.
 func ReadBGCode(r io.ReaderAt, size int64) (RawDocument, error)
 ```
 
-- **Where the walk stops.** At the first block that is not metadata, which it records as
-  `prefix_whole`. The four metadata types are written before the pictures, so a walk that reached a
-  picture has every setting the file carries — and a picture's payload is not read at all, because on a
-  real stick its size is what pushed the settings past the 64 KiB head (PMC-08).
+- **Where the walk stops.** At the first G-code block, which it records as `saw_gcode`. A picture is
+  **not** the end of the metadata: the writer emits the file, printer and print blocks, then the
+  pictures, then the slicer block with the several hundred settings this module exists for, then the
+  G-code block. A reader that stopped at the first picture answered 24 keys of about 300, and with the
+  head read capped at 64 KiB only six of 659 versions on the reference stick fit anyway — the measured
+  finding in PMC-08, which leaves the cap where FR-88 put it.
 
 - **File header, 10 bytes:** magic `GCDE` (bytes 0–3), version `uint32` (must be 1), checksum type
   `uint16` (0 none, 1 CRC32).
@@ -1937,8 +1938,8 @@ preview strings of §13.4 are present.
 ### 15.1 The Go tests, by package
 
 **`internal/gcode`** — `TestReadBGCodeFixture` (the saved real file: all four metadata types, both
-thumbnail sizes, a zlib slicer block, a CRC on every block, stopped at the first block that is not
-metadata, and `bytes read < 64 KiB`); `TestCompressedSizeFieldOnlyWhenCompressed` (a synthesised block at compression 0
+thumbnail sizes, a zlib slicer block, a CRC on every block, stopped at the first G-code block, and
+`bytes read < 64 KiB`); `TestCompressedSizeFieldOnlyWhenCompressed` (a synthesised block at compression 0
 followed by one at compression 1 — the desync rule); `TestCRC32IEEE`; `TestBGCodeJSONBlock`;
 `TestASCIIHeadAndTail`; `TestASCIIBothConfigBlocks`; `TestASCIIRepeatedKeyAndDuplicates`;
 `TestASCIITruncatedTailMarksIncomplete`; `TestASCIIThumbnailBlockDiscarded`; `TestASCIIValueBounds`;

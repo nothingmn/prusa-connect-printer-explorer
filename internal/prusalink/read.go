@@ -15,9 +15,16 @@ import (
 
 // The windows a read takes, in bytes (design §11.3, §12.1).
 const (
-	// HeadCap is the most a .bgcode head read pulls: 64 KiB, which is where every metadata
-	// block of a real file has ended — measured at byte 9,406 of 149,258 for one file and
-	// 42,257 of 43 MB for a print's own chain.
+	// HeadCap is the most a .bgcode head read pulls: 64 KiB, which is the requirement's own cap
+	// (FR-88, NFR-12) and what a page is meant to cost.
+	//
+	// The measurement behind it — a real file's metadata ending at byte 9,406 and a print's own
+	// chain at 42,257 — is not the whole story, and the live run said so: the writer puts the
+	// pictures **before** the slicer block, so a chain is file + printer + print metadata, then
+	// the thumbnails, then 20–40 KB of slicer settings, then the G-code block. Six of 659 files
+	// on the reference stick have a chain inside this ceiling and the rest do not (PMC-08, and
+	// the acceptance run's own row). Raising it is a requirements decision, not a repair: the
+	// module reads what fits and says so on the page of a file that does not.
 	HeadCap = 64 << 10
 
 	// HeadChunk is how much a head read takes before it asks whether the block chain has
@@ -124,20 +131,20 @@ func (c *Client) Head(ctx context.Context, filePath string, size int64, version 
 // parseHead tries one parse of what has arrived, and answers whether the block chain has
 // already given everything it will give.
 //
-// The question is not "did anything parse" but "did the walk reach the end of the metadata" —
-// `prefix_whole`, which the walker sets when it reaches the first block that is not metadata. A
+// The question is not "did anything parse" but "did the walk reach the first G-code block". A
 // parse of a truncated stream yields whatever blocks happened to fit — the file metadata block is
 // two keys and lands in the first kilobyte — and accepting that closed every live head read after
 // 8 KiB with one or two keys while 89 KB of slicer metadata sat unread in the same file. The
-// walker records where it stopped, and only a stop at a picture or a G-code block is a whole
-// metadata prefix.
+// walker records where it stopped, and only a stop at a G-code block is a whole metadata prefix:
+// the slicer block, which carries the settings this module exists for, comes after the pictures,
+// so nothing short of the G-code block proves it was read.
 func parseHead(body []byte) (gcode.RawDocument, bool) {
 	document, err := gcode.ReadBGCode(bytes.NewReader(body), int64(len(body)))
 	if err != nil {
 		return gcode.RawDocument{}, false
 	}
 
-	if document.Keys() == 0 || !document.PrefixWhole {
+	if document.Keys() == 0 || !document.SawGCode {
 		return gcode.RawDocument{}, false
 	}
 

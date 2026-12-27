@@ -314,8 +314,7 @@ file's version:
 | `read_at`, `read_bytes` | When the read ran and how many bytes it consumed. |
 | `source` | `prusalink-head` or `prusalink-file`. |
 | `complete` | False when the read was cut short; a partial document is kept and marked, never presented as whole. |
-| `saw_gcode` | A `.bgcode` head read only: true when the block chain reached the first G-code block. |
-| `prefix_whole` | A `.bgcode` head read only: true when the block chain reached the first block that is **not** metadata — a picture, or the G-code block. The four metadata types are written before the pictures, so this is the marker that every setting the file carries has been read; it is what a head read is counted on (PMC-08). A picture's payload is never read, so its size cannot push the settings past the 64 KiB head. |
+| `saw_gcode` | A `.bgcode` head read only: true when the block chain reached the first G-code block, which is the marker that everything before it has been read. **The order the writer produces is not metadata-then-pictures:** the file, printer and print blocks come first, then the pictures, then the slicer block with the several hundred settings this module exists for, then the G-code block. So a picture is not the end of the metadata and the G-code block is the only proof the prefix is whole (PMC-08). |
 | `comments` | The key-to-value map from `; key = value` lines outside the config block. |
 | `config` | The key-to-value map from the `prusaslicer_config` block. |
 | `duplicates` | Keys that occurred more than once, with their count. |
@@ -328,10 +327,10 @@ the grid and the page can say whether a deep read exists without touching disk. 
 version no longer exists is pruned at the next build.
 
 **What counts as a read (PMC-08).** A document is *whole* when its parse is the whole of the metadata
-the file carries: for a head read, `prefix_whole` — the walk reached the first block that is not
-metadata, so every metadata block before it has been read; for a whole-file read, `complete`. A chain
-that stopped inside a metadata block has keys and does not have all of them, which is why it is not a
-read. Only a whole document counts as the read of that version. A version whose document is not whole
+the file carries: for a head read, `saw_gcode` — the walk reached the first G-code block, so the slicer
+block behind the pictures has been read too; for a whole-file read, `complete`. A chain that stopped
+short has keys and does not have all of them — the 24 keys of the file, printer and print blocks are
+what a 64 KiB head answers for a file whose chain is longer — which is why it is not a read. Only a whole document counts as the read of that version. A version whose document is not whole
 is not read: on the next pass the enrichment queue carries it again, its own page says the read stopped
 before the metadata was whole, and after three attempts it is recorded as skipped with that sentence
 rather than asked for on every pass for ever. The completed list is a cache of this answer, so a start
@@ -392,8 +391,17 @@ reads pause while a print is running.
 
 | Read | Scope | Bytes | Time | Cap |
 | --- | --- | --- | --- | --- |
-| Head | `.bgcode` only | ≤ 64 KiB, and only the metadata prefix: a picture's payload is not read | ~0.35 s per file; 666 files / 43.6 MB / ~4 min for the whole pass | 64 KiB, one at a time, closed as soon as the walk reaches the first block that is not metadata; pauses while a print runs |
+| Head | `.bgcode` only | ≤ 64 KiB | ~0.35 s per file; 666 files / 43.6 MB / ~4 min for the whole pass | 64 KiB, one at a time, closed as soon as the walk reaches the G-code block; pauses while a print runs. **A chain longer than 64 KiB does not fit** — see the measurement below |
 | Full | `.gcode`, only with `enrich_gcode_full_read` | the whole file | 383 s for 49 MB; 571 files / 10.04 GiB / ~23.4 h of printer time, ~22 days at the default | `enrich_gcode_daily_mb` per **printer** per day (default 500 MB) — each enabled printer has its own queue and its own budget (FR-110) — one at a time, paused during a print, started only when the file fits the day's remainder, and a file larger than the whole budget is skipped (FR-83); the copy is deleted immediately after extraction and the SHA-256 is taken as the bytes pass |
+
+**A measured correction to the head read's cost (PMC-08).** The figures above assume a `.bgcode` chain
+fits in 64 KiB. On the reference stick, where the pictures sit between the print block and the slicer
+block, **six of 659 `.bgcode` versions** have a chain inside that ceiling; the rest answer the 24 keys
+of the file, printer and print blocks and stop before the slicer settings. The measured read for a file
+that does fit was 59,187–60,218 bytes; the ones that do not fit were still reading at the 65,536-byte
+ceiling. Raising the ceiling is a requirements decision: at 256 KiB a chain of 60–150 KB is read in
+full, and the cost is bounded by the file's own prefix because the read closes at the G-code block — on
+this tree roughly 100 MB instead of 43.6 MB, about ten minutes of printer time rather than four.
 
 **The full read is best effort by design**: it is off unless the operator enables it, it stops at its
 daily budget and resumes at the next window, it remembers which file versions it completed so a

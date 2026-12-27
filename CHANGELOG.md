@@ -154,13 +154,14 @@ acceptance run, and the tag is the operator's to make.
   shows (`the read stopped before the file's metadata was whole, so it is not read
   again`). `GET /status` shows the queue refilling and the head-read counters climbing as
   it happens.
-- **The head read spent its 64 KiB on the preview picture and never reached the
-  settings.** The block walker read each thumbnail's payload and threw it away; on a real
-  stick the picture is the largest block in the chain, so the walk ran out of bytes
-  inside it and the file's 300-odd slicer settings were never read — and every such read
-  was then refused by the store for naming no version and counted as a failed attempt.
-  The walk now stops at the picture, which is where the metadata ends, and a `.bgcode`
-  head read answers its settings for the files on the stick.
+- **A read that stopped short was refused by the store, and the module could die
+  mid-pass.** A head read that never reached the metadata named no version, so the store
+  refused it (`store: a raw document names no version`), the printer was asked three times
+  for an answer the module would not keep, and nothing was written; the version comes in
+  from the record on that path too. And the index was published outside the lock the walk
+  writes it under, which is `fatal error: concurrent map iteration and map write` — it
+  killed the module once during a pass over the stick. Both are fixed, both have the test
+  that fails on the code before them, and the second is a `-race` test.
 - **A rebuilt generation could go live before its files had been read.** The swap's
   third condition asked nothing, so a staged index was swapped in with none of its
   `.bgcode` files read; it now waits for the head reads that reached the metadata
