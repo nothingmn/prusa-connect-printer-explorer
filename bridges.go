@@ -53,7 +53,18 @@ func listBridgesRoute(w http.ResponseWriter, r *http.Request) {
 	// The addresses the slots bind against are read as the module, which is the set it indexes.
 	current.bindBridges(current.reportedAddresses())
 
-	answer(w, http.StatusOK, current.bridgesAnswer(visible))
+	// The answer carries the caller's own `operate_resource` decision, which is what
+	// `POST /bridges` asks first, so the screen can draw a control it would be refused for
+	// rather than discovering it on the press (FR-117, ui §8.5).
+	canChange, ok := current.resourceMayChange(w, r, principal)
+	if !ok {
+		return
+	}
+
+	held := current.bridgesAnswer(visible)
+	held.CanChange = canChange
+
+	answer(w, http.StatusOK, held)
 }
 
 // setBridgeRoute is POST /bridges: one bridge's four preferences.
@@ -160,7 +171,17 @@ func setBridgeRoute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	answer(w, http.StatusOK, current.bridgesAnswer(visible))
+	// The change landed, so the caller may change this module; the answer still carries the
+	// question's own answer rather than a constant, so a read and its write cannot disagree.
+	canChange, ok := current.resourceMayChange(w, r, principal)
+	if !ok {
+		return
+	}
+
+	held := current.bridgesAnswer(visible)
+	held.CanChange = canChange
+
+	answer(w, http.StatusOK, held)
 }
 
 // bridgesAnswer renders the five slots over one caller's visible printers.

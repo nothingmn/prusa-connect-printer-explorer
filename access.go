@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prusa3d/prusa-connect/sdk/accessapi"
 	"github.com/prusa3d/prusa-connect/sdk/fault"
 	"github.com/prusa3d/prusa-connect/sdk/routesapi"
 
@@ -247,4 +248,31 @@ func grantRequest(base, printerID string) string {
 	return "curl -s -X POST \"" + base + "/api/v1/grants/device/" + printerID + "\" \\\n" +
 		"  -H 'content-type: application/json' \\\n" +
 		"  -d '{\"relation\":\"operator\",\"subject\":\"" + subject + "\"}'"
+}
+
+// resourceMayChange answers whether the caller of r may act on this module at all: the same
+// `operate_resource` question every mutating route's gate asks, asked once more so a read can
+// say what it would be held to.
+//
+// The Bridges screen draws its four controls from this answer (ui §8.5): a control that cannot
+// be used is shown with its reason beside it rather than hidden, and the reason has to be the
+// one the route would answer with. A question the host cannot answer is a refusal here exactly
+// as it is at the gate — never a pass (FR-70, R12).
+func (a *app) resourceMayChange(w http.ResponseWriter, r *http.Request, principal string) (bool, bool) {
+	ctx, cancel := context.WithTimeout(r.Context(), fleetReadTimeout)
+	defer cancel()
+
+	decision, err := a.access.Check(ctx, accessapi.CheckParams{
+		Subject:    principal,
+		Action:     actionOperateResource,
+		ObjectType: objectTypeResourceKind,
+		ObjectID:   objectKind,
+	})
+	if err != nil {
+		refuse(w, r, AccessUnknown.New(err.Error()))
+
+		return false, false
+	}
+
+	return decision.Allowed, true
 }

@@ -89,8 +89,31 @@ func TestBridgesCarriesARefusedAddressAsAValue(t *testing.T) {
 	}
 }
 
-// TestBridgeMutationIsRefusedForAViewer is MR-9 on the new route: a caller who may not change
-// this module is refused before the handler runs, and nothing is written.
+// TestBridgesCarriesTheCallersOwnAnswer is ui §8.5's first two rows: the four controls are drawn
+// from `can_change`, which is the same `operate_resource` question `POST /bridges` asks. The
+// field was answered as a constant `false`, so every operator's screen drew five slots of
+// disabled controls for a route that would have accepted the change — a refusal in the safe
+// direction is still a screen that says something untrue.
+func TestBridgesCarriesTheCallersOwnAnswer(t *testing.T) {
+	held := newHarness(t)
+
+	for _, one := range []struct {
+		who  string
+		want bool
+	}{
+		{alice, true}, // may change this module
+		{bob, false},  // a viewer
+		{carol, true},
+	} {
+		answer := decodeInto[bridgesAnswer](t, held.call(http.MethodGet, "/bridges", "", one.who, nil))
+
+		if answer.CanChange != one.want {
+			t.Fatalf("%s: can_change = %v, want %v", one.who, answer.CanChange, one.want)
+		}
+	}
+}
+
+// TestBridgeMutationIsRefusedForAViewer is the change a viewer's screen draws as disabled.
 func TestBridgeMutationIsRefusedForAViewer(t *testing.T) {
 	held := newHarness(t)
 
