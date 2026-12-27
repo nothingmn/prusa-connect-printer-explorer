@@ -1728,9 +1728,15 @@ func ReadASCII(head, tail []byte, size int64) (RawDocument, error)
 ### 12.2 The `.bgcode` reader
 
 ```go
-// ReadBGCode walks the block prefix of a .bgcode file and stops at the first G-code block.
+// ReadBGCode walks the block prefix of a .bgcode file and stops at the first block that is not
+// metadata: a picture, or the G-code block.
 func ReadBGCode(r io.ReaderAt, size int64) (RawDocument, error)
 ```
+
+- **Where the walk stops.** At the first block that is not metadata, which it records as
+  `prefix_whole`. The four metadata types are written before the pictures, so a walk that reached a
+  picture has every setting the file carries — and a picture's payload is not read at all, because on a
+  real stick its size is what pushed the settings past the 64 KiB head (PMC-08).
 
 - **File header, 10 bytes:** magic `GCDE` (bytes 0–3), version `uint32` (must be 1), checksum type
   `uint16` (0 none, 1 CRC32).
@@ -1931,8 +1937,8 @@ preview strings of §13.4 are present.
 ### 15.1 The Go tests, by package
 
 **`internal/gcode`** — `TestReadBGCodeFixture` (the saved real file: all four metadata types, both
-thumbnail sizes, a zlib slicer block, a CRC on every block, stopped at the first G-code block, and
-`bytes read < 64 KiB`); `TestCompressedSizeFieldOnlyWhenCompressed` (a synthesised block at compression 0
+thumbnail sizes, a zlib slicer block, a CRC on every block, stopped at the first block that is not
+metadata, and `bytes read < 64 KiB`); `TestCompressedSizeFieldOnlyWhenCompressed` (a synthesised block at compression 0
 followed by one at compression 1 — the desync rule); `TestCRC32IEEE`; `TestBGCodeJSONBlock`;
 `TestASCIIHeadAndTail`; `TestASCIIBothConfigBlocks`; `TestASCIIRepeatedKeyAndDuplicates`;
 `TestASCIITruncatedTailMarksIncomplete`; `TestASCIIThumbnailBlockDiscarded`; `TestASCIIValueBounds`;

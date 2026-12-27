@@ -314,7 +314,8 @@ file's version:
 | `read_at`, `read_bytes` | When the read ran and how many bytes it consumed. |
 | `source` | `prusalink-head` or `prusalink-file`. |
 | `complete` | False when the read was cut short; a partial document is kept and marked, never presented as whole. |
-| `saw_gcode` | A `.bgcode` head read only: true when the block chain reached the first G-code block, which is the marker that everything before it — the printer, print and slicer blocks — has been read. |
+| `saw_gcode` | A `.bgcode` head read only: true when the block chain reached the first G-code block. |
+| `prefix_whole` | A `.bgcode` head read only: true when the block chain reached the first block that is **not** metadata — a picture, or the G-code block. The four metadata types are written before the pictures, so this is the marker that every setting the file carries has been read; it is what a head read is counted on (PMC-08). A picture's payload is never read, so its size cannot push the settings past the 64 KiB head. |
 | `comments` | The key-to-value map from `; key = value` lines outside the config block. |
 | `config` | The key-to-value map from the `prusaslicer_config` block. |
 | `duplicates` | Keys that occurred more than once, with their count. |
@@ -327,14 +328,15 @@ the grid and the page can say whether a deep read exists without touching disk. 
 version no longer exists is pruned at the next build.
 
 **What counts as a read (PMC-08).** A document is *whole* when its parse is the whole of the metadata
-the file carries: `complete` is true, and — for a head read — `saw_gcode` is true, because a `.bgcode`
-chain that stopped short of the first G-code block has keys and does not have all of them. Only a whole
-document counts as the read of that version. A version whose document is not whole is not read: on the
-next pass the enrichment queue carries it again, its own page says the read stopped before the metadata
-prefix, and after three attempts it is recorded as skipped with that sentence rather than asked for on
-every pass for ever. The completed list is a cache of this answer, so a start reconciles the two: a
-version it holds whose document is not whole goes back on the queue. That is what lets a fixed reader
-reach files an earlier build stopped halfway through.
+the file carries: for a head read, `prefix_whole` — the walk reached the first block that is not
+metadata, so every metadata block before it has been read; for a whole-file read, `complete`. A chain
+that stopped inside a metadata block has keys and does not have all of them, which is why it is not a
+read. Only a whole document counts as the read of that version. A version whose document is not whole
+is not read: on the next pass the enrichment queue carries it again, its own page says the read stopped
+before the metadata was whole, and after three attempts it is recorded as skipped with that sentence
+rather than asked for on every pass for ever. The completed list is a cache of this answer, so a start
+reconciles the two: a version it holds whose document is not whole goes back on the queue. That is what
+lets a fixed reader reach files an earlier build stopped halfway through.
 
 ### 7.5 Provenance and disagreement
 
@@ -390,7 +392,7 @@ reads pause while a print is running.
 
 | Read | Scope | Bytes | Time | Cap |
 | --- | --- | --- | --- | --- |
-| Head | `.bgcode` only | ≤ 64 KiB | ~0.35 s per file; 666 files / 43.6 MB / ~4 min for the whole pass | 64 KiB, one at a time, closed as soon as the text block is decoded; pauses while a print runs |
+| Head | `.bgcode` only | ≤ 64 KiB, and only the metadata prefix: a picture's payload is not read | ~0.35 s per file; 666 files / 43.6 MB / ~4 min for the whole pass | 64 KiB, one at a time, closed as soon as the walk reaches the first block that is not metadata; pauses while a print runs |
 | Full | `.gcode`, only with `enrich_gcode_full_read` | the whole file | 383 s for 49 MB; 571 files / 10.04 GiB / ~23.4 h of printer time, ~22 days at the default | `enrich_gcode_daily_mb` per **printer** per day (default 500 MB) — each enabled printer has its own queue and its own budget (FR-110) — one at a time, paused during a print, started only when the file fits the day's remainder, and a file larger than the whole budget is skipped (FR-83); the copy is deleted immediately after extraction and the SHA-256 is taken as the bytes pass |
 
 **The full read is best effort by design**: it is off unless the operator enables it, it stops at its

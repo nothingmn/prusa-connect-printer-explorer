@@ -110,6 +110,12 @@ func (c *Client) Head(ctx context.Context, filePath string, size int64, version 
 	document.Path = filePath
 	document.Source = gcode.SourceHead
 	document.ReadBytes = int64(len(body))
+	// The record's version, on this path as well as the one above: the store keys a raw
+	// document by it, and a read that stopped short is still a document about this version. It
+	// was missing here, so every cut-short read was refused by the store and recorded as a
+	// failure with an attempt spent — a printer asked three times for a file whose answer this
+	// module would not keep.
+	document.Version = version
 	document.Complete = false
 
 	return document, int64(len(body)), nil
@@ -118,19 +124,20 @@ func (c *Client) Head(ctx context.Context, filePath string, size int64, version 
 // parseHead tries one parse of what has arrived, and answers whether the block chain has
 // already given everything it will give.
 //
-// The question is not "did anything parse" but "did the walk reach the first G-code
-// block". A parse of a truncated stream yields whatever blocks happened to fit — the file
-// metadata block is two keys and lands in the first kilobyte — and accepting that closed
-// every live head read after 8 KiB with one or two keys while 89 KB of slicer metadata sat
-// unread in the same file. The walker now records the block it stopped at, and only a stop
-// at a G-code block is a whole metadata prefix.
+// The question is not "did anything parse" but "did the walk reach the end of the metadata" —
+// `prefix_whole`, which the walker sets when it reaches the first block that is not metadata. A
+// parse of a truncated stream yields whatever blocks happened to fit — the file metadata block is
+// two keys and lands in the first kilobyte — and accepting that closed every live head read after
+// 8 KiB with one or two keys while 89 KB of slicer metadata sat unread in the same file. The
+// walker records where it stopped, and only a stop at a picture or a G-code block is a whole
+// metadata prefix.
 func parseHead(body []byte) (gcode.RawDocument, bool) {
 	document, err := gcode.ReadBGCode(bytes.NewReader(body), int64(len(body)))
 	if err != nil {
 		return gcode.RawDocument{}, false
 	}
 
-	if document.Keys() == 0 || !document.SawGCode {
+	if document.Keys() == 0 || !document.PrefixWhole {
 		return gcode.RawDocument{}, false
 	}
 

@@ -148,12 +148,19 @@ acceptance run, and the tag is the operator's to make.
   files.** A version was recorded as read when a document was stored for it, whatever
   the document held — so 661 `.bgcode` files read by the earlier build, each with two
   keys and `complete: false`, were never asked for again and their pages showed no
-  settings at all. A version now counts as read only when its document is the whole of
-  the file's metadata: an incomplete one goes back on the queue and is read again, and
-  after three attempts it is recorded as skipped with the sentence its page already
+  settings at all. A version now counts as read only when its document carries the whole
+  of the file's metadata: a read that stopped short goes back on the queue and is read
+  again, and after three attempts it is recorded as skipped with the sentence its page
   shows (`the read stopped before the file's metadata was whole, so it is not read
-  again`). `GET /status` shows the queue refilling and the head-read counters climbing
-  as it happens.
+  again`). `GET /status` shows the queue refilling and the head-read counters climbing as
+  it happens.
+- **The head read spent its 64 KiB on the preview picture and never reached the
+  settings.** The block walker read each thumbnail's payload and threw it away; on a real
+  stick the picture is the largest block in the chain, so the walk ran out of bytes
+  inside it and the file's 300-odd slicer settings were never read — and every such read
+  was then refused by the store for naming no version and counted as a failed attempt.
+  The walk now stops at the picture, which is where the metadata ends, and a `.bgcode`
+  head read answers its settings for the files on the stick.
 - **A rebuilt generation could go live before its files had been read.** The swap's
   third condition asked nothing, so a staged index was swapped in with none of its
   `.bgcode` files read; it now waits for the head reads that reached the metadata

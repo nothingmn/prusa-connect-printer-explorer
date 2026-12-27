@@ -81,13 +81,14 @@ type block struct {
 	encoding    uint16
 }
 
-// ReadBGCode walks the block prefix of a .bgcode file and stops at the first
-// G-code block.
+// ReadBGCode walks the block prefix of a .bgcode file and stops at the first block that is not
+// metadata: a picture, or the G-code block.
 //
-// Nothing this reader wants can appear after a G-code block, so the walk is over
-// the prefix: on a real file the five metadata and thumbnail blocks end at byte
-// 9,406 of 149,258, and a real print's chain ends at 42,257 — both inside the
-// 64 KiB head a head read fetches.
+// Nothing this reader wants can appear after a G-code block, and nothing after a picture is
+// metadata, so the walk is over the prefix: on a real file the five metadata and thumbnail blocks
+// end at byte 9,406 of 149,258, and a real print's chain ends at 42,257 — both inside the 64 KiB
+// head a head read fetches. A picture's payload is not read at all: on a real stick its size was
+// what pushed most files' settings past that 64 KiB.
 //
 // The one rule that looks wrong and is not: a block's compressed size is present
 // **only when the block is compressed**. Reading it unconditionally desynchronises
@@ -151,6 +152,20 @@ func ReadBGCode(r io.ReaderAt, size int64) (RawDocument, error) {
 		// to tell "the chain ended" from "the bytes ran out".
 		if blockType == blockGCode {
 			doc.SawGCode = true
+			doc.PrefixWhole = true
+
+			break
+		}
+
+		// A picture ends the metadata prefix too, and the walk stops at its header rather
+		// than reading it: the four metadata types are written before the pictures, nothing
+		// after a picture is metadata, and a thumbnail is the one block in the chain that can
+		// be larger than everything around it. Reading one spent the head read's whole 64 KiB
+		// on an image this module stores nothing of, and then the walk could not reach the
+		// G-code block that used to be the only proof the prefix was whole — which on a real
+		// stick was most of the files (PMC-08).
+		if blockType == blockThumbnail {
+			doc.PrefixWhole = true
 
 			break
 		}
@@ -163,9 +178,6 @@ func ReadBGCode(r io.ReaderAt, size int64) (RawDocument, error) {
 		}
 
 		paramBytes := int64(paramBytesMetadata)
-		if blockType == blockThumbnail {
-			paramBytes = paramBytesThumbnail
-		}
 
 		params, err := readAt(r, at+width, paramBytes)
 		if err != nil {
@@ -179,7 +191,11 @@ func ReadBGCode(r io.ReaderAt, size int64) (RawDocument, error) {
 			payloadBytes = int64(binary.LittleEndian.Uint32(head[blockHeaderBytes:blockHeaderCompressed]))
 		}
 
-		if blockType != blockThumbnail && payloadBytes > maxMetadataBytes {
+		if payloadBytes > maxMetadataBytes {
+			// A metadata block this large is not one this module reads: the document keeps what
+			// it already has, and it says the read stopped short rather than that it finished.
+			doc.Complete = false
+
 			break
 		}
 
@@ -215,12 +231,6 @@ func ReadBGCode(r io.ReaderAt, size int64) (RawDocument, error) {
 
 				continue
 			}
-		}
-
-		if blockType == blockThumbnail {
-			// The picture is parsed and discarded. This module stores no image bytes;
-			// it serves the picture from the printer.
-			continue
 		}
 
 		blocks[blockType] = append(blocks[blockType], block{

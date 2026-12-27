@@ -72,6 +72,13 @@ type RawDocument struct {
 	// the flag a head read waits for, because a parse that ran out of bytes part-way
 	// through the chain has keys too — it just does not have all of them.
 	SawGCode bool `json:"saw_gcode,omitempty"`
+	// PrefixWhole is the walker's answer that the metadata prefix is whole: it is set when
+	// the walk reached the first block that is not metadata — a thumbnail, or the G-code
+	// block. The four metadata types are written before the pictures, so a walk that got to
+	// a picture has every setting the file carries; it is the marker a head read is counted
+	// on (PMC-08), and it is why a picture's payload is not read: 64 KiB spent on an image is
+	// 64 KiB that could not hold the settings.
+	PrefixWhole bool `json:"prefix_whole,omitempty"`
 	// ToolsUsed and ToolChanges exist only after a whole-file read.
 	ToolsUsed   []int `json:"tools_used,omitempty"`
 	ToolChanges *int  `json:"tool_changes,omitempty"`
@@ -108,22 +115,18 @@ func (d RawDocument) ConfigKeys() int {
 // Whole answers whether this document is the whole of the metadata it was read for, which is
 // what "this version has been read" means (PMC-08).
 //
-// Two things make a document whole. The walk must not have run out of bytes: `complete` is
-// false on a block whose header, parameters, payload or checksum could not be read, and on a
-// `.gcode` whose configuration block never closed. And a head read must have reached the first
-// G-code block, because only that is a whole metadata prefix — a parse that stopped earlier has
-// keys too, it just does not have all of them. A document that is not whole is kept and marked,
-// never presented as the read, and never counted as one.
+// A head read is whole when the walk reached the first block that is not metadata, because the
+// four metadata types are written before the pictures and nothing after a picture is metadata:
+// `prefix_whole` is that answer, and `saw_gcode` is the same answer from the walk that went on to
+// the G-code block. A whole-file `.gcode` read is whole when its configuration block closed, which
+// is `complete`. A document that is not whole is kept and marked, never presented as the read, and
+// never counted as one.
 func (d RawDocument) Whole() bool {
-	if !d.Complete {
-		return false
-	}
-
 	if d.Source == SourceHead {
-		return d.SawGCode
+		return d.PrefixWhole || d.SawGCode
 	}
 
-	return true
+	return d.Complete
 }
 
 // ToolsUsedList answers the distinct tool numbers, sorted, as a copy. It is what a

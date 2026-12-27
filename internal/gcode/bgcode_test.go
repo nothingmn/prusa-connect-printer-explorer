@@ -163,11 +163,19 @@ func TestReadBGCodeSynthetic(t *testing.T) {
 		t.Fatalf("a deflated block was not inflated: perimeters = %q", got)
 	}
 
-	// The stop is the first G-code block, and nothing of it is read: the bytes read are
-	// exactly the prefix the same file would be without that block.
-	prefix := build(t, checksumCRC32, blocks[:5])
+	// The stop is the first block that is not metadata — here the picture, whose payload is not
+	// read at all — and nothing of the G-code block is read either.
+	prefix := build(t, checksumCRC32, blocks[:4])
 	if doc.ReadBytes != int64(len(prefix)) {
-		t.Fatalf("read_bytes = %d, want the offset of the G-code block %d", doc.ReadBytes, len(prefix))
+		t.Fatalf("read_bytes = %d, want the offset of the picture %d", doc.ReadBytes, len(prefix))
+	}
+
+	if !doc.PrefixWhole {
+		t.Fatal("a chain that reached the picture does not record a whole metadata prefix")
+	}
+
+	if doc.SawGCode {
+		t.Fatal("the walk stopped at the picture, so it never reached the G-code block")
 	}
 
 	if doc.ReadBytes > 64<<10 {
@@ -344,4 +352,91 @@ func TestBGCodeMergePrecedence(t *testing.T) {
 	if got := doc.Duplicates["layer_height"]; got != 4 {
 		t.Fatalf("duplicates = %d, want 4", got)
 	}
+}
+
+// TestAPictureBiggerThanTheHeadKeepsTheMetadata is the live defect PMC-08 exposed: a picture's
+// payload was read and discarded, so a .bgcode whose thumbnails are larger than its settings spent
+// the head read's whole 64 KiB on an image, never reached the G-code block that used to be the only
+// proof the prefix was whole, and answered as incomplete with two keys — while every setting sat in
+// the bytes it had already been given.
+//
+// Here the file's picture is 200 KiB and only its first 4 KiB is read: the settings are all there,
+// the prefix is recorded whole, and the walk stops at the picture's header.
+func TestAPictureBiggerThanTheHeadKeepsTheMetadata(t *testing.T) {
+	t.Parallel()
+
+	blocks := []testBlock{
+		{blockFileMetadata, compressionNone, iniParams(), []byte("printer_model=MK4F\nfilament_type=PLA\n")},
+		{blockSlicerMetadata, compressionDeflate, iniParams(), []byte("layer_height=0.2\nnozzle_diameter=0.4\n")},
+		{blockPrintMetadata, compressionNone, iniParams(), []byte("estimated printing time (normal mode)=8h 44m 12s\nfilament used [g]=3.12\n")},
+		{blockThumbnail, compressionNone, thumbnailParams(), bytes.Repeat([]byte{0x7f}, 200<<10)},
+		{blockGCode, compressionHeatshrink, nil, []byte(strings.Repeat("\xff", 32))},
+	}
+
+	file := build(t, checksumCRC32, blocks)
+
+	// Everything up to the picture's own header and parameters, and none of its payload: that is
+	// the whole metadata prefix, inside the first kilobyte of a file whose picture is 200 KiB.
+	prefix := build(t, checksumCRC32, blocks[:3])
+	head := file[:len(prefix)+blockHeaderBytes+paramBytesThumbnail]
+
+	doc, err := ReadBGCode(bytes.NewReader(head), int64(len(head)))
+	if err != nil {
+		t.Fatalf("read the head: %v", err)
+	}
+
+	if !doc.PrefixWhole {
+		t.Fatal("a head ending at the picture does not record a whole metadata prefix")
+	}
+
+	if !doc.Complete {
+		t.Fatal("the walk stopped at the picture by design, so nothing about it was cut short")
+	}
+
+	for _, wanted := range []string{"printer_model", "filament_type", "layer_height", "nozzle_diameter", "filament used [g]"} {
+		if _, present := doc.Config[wanted]; !present {
+			t.Errorf("%q is missing: the picture was read instead of the settings", wanted)
+		}
+	}
+
+	if doc.ReadBytes >= int64(len(head)) {
+		t.Fatalf("read_bytes = %d, want the walk to stop at the picture rather than run out of bytes", doc.ReadBytes)
+	}
+}
+
+// TestAPrefixCutInsideTheMetadataIsNotWhole is the other side of it: a chain that ends inside a
+// metadata block has keys and has not read them all, so the prefix is not whole and the document
+// does not count as the read (PMC-08).
+func TestAPrefixCutInsideTheMetadataIsNotWhole(t *testing.T) {
+	t.Parallel()
+
+	blocks := []testBlock{
+		{blockFileMetadata, compressionNone, iniParams(), []byte("printer_model=MK4F\n")},
+		{blockSlicerMetadata, compressionNone, iniParams(), []byte(strings.Repeat("key=value\n", 512))},
+		{blockGCode, compressionHeatshrink, nil, []byte(strings.Repeat("\xff", 32))},
+	}
+
+	file := build(t, checksumCRC32, blocks)
+
+	// Cut inside the slicer block's payload.
+	head := file[:fileHeaderBytes+blockHeaderBytes+paramBytesMetadata+len("printer_model=MK4F\n")+8+blockHeaderBytes+paramBytesMetadata+512]
+
+	doc, err := ReadBGCode(bytes.NewReader(head), int64(len(head)))
+	if err != nil {
+		t.Fatalf("read the head: %v", err)
+	}
+
+	if doc.PrefixWhole {
+		t.Fatal("a chain cut inside the slicer block recorded a whole metadata prefix")
+	}
+
+	if doc.Complete {
+		t.Fatal("a chain cut inside a metadata block read as complete")
+	}
+
+	if !doc.Whole() {
+		return
+	}
+
+	t.Fatal("a document whose parse stopped inside the metadata counts as a read")
 }

@@ -150,12 +150,12 @@ func TestHeadReadReadsEveryMetadataBlock(t *testing.T) {
 		t.Fatalf("the read stopped after %d bytes, and the metadata chain is longer than one %d-byte chunk", read, HeadChunk)
 	}
 
-	if !document.SawGCode {
-		t.Fatal("the document does not record that the walk reached the G-code block")
+	if !document.PrefixWhole {
+		t.Fatal("the document does not record that the walk reached the end of the metadata")
 	}
 
 	if !document.Complete {
-		t.Fatal("a read whose block chain ended at a G-code block is complete")
+		t.Fatal("a read whose block chain ended at a picture is complete: nothing was cut off")
 	}
 
 	for _, key := range []string{
@@ -208,4 +208,39 @@ func itoa(n int) string {
 	}
 
 	return itoa(n/10) + itoa(n%10)
+}
+
+// TestACutShortHeadReadNamesItsVersion is the defect PMC-08's rule walked into. The store keys a
+// raw document by the record's version, and the path a head read takes when it never reached the
+// metadata prefix lost it: `store: a raw document names no version` refused every one, the printer
+// was asked again for a file whose answer this module would not keep, and the read counted as a
+// failure. A document that stopped short is a document about this version all the same.
+func TestACutShortHeadReadNamesItsVersion(t *testing.T) {
+	file := bgcodeChain(t)
+
+	// A third of the file: the chain ends inside the slicer block, so the prefix is not whole.
+	cut := file[:len(file)/3]
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", itoa(len(cut)))
+		_, _ = w.Write(cut)
+	}))
+	defer server.Close()
+
+	document, _, err := at(t, server).Head(context.Background(), "usb/part.bgcode", int64(len(cut)), "v1")
+	if err != nil {
+		t.Fatalf("read the head: %v", err)
+	}
+
+	if document.PrefixWhole {
+		t.Fatal("a chain cut inside the slicer block read as a whole metadata prefix")
+	}
+
+	if document.Complete {
+		t.Fatal("a chain cut inside the slicer block read as complete")
+	}
+
+	if document.Version != "v1" {
+		t.Fatalf("the cut-short document carries version %q, want the record's %q: the store refuses a document that names none", document.Version, "v1")
+	}
 }
