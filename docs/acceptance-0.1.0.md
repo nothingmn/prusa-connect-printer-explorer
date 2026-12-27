@@ -19,11 +19,12 @@ named by a listing was never queued, so a walk never left its first level; and a
 host's own file announcements. They are named in the rows they affect and in `CHANGELOG.md`. Everything
 below the install was measured **after** those fixes, on the release installed from commit `846539f`.
 
-**Two things are open and are not written up as closed:** the index holds every folder and file and answers
-every count correctly, but `/files` still reports `"building": true` while the host keeps announcing the
-folders of its own walk (AC-1) — nothing is missing from the index, the flag is what is wrong; and the
-`.bgcode` head read stores a document but parses only 1–2 keys off this printer's files, so the slicer
-settings the module exists to show are not on the page (AC-13, AC-14).
+**Two things were open when this run was written up, and §4.5 and §5 close both:** the index held every
+folder and file and answered every count correctly, but `/files` still reported `"building": true` while
+the host kept announcing the folders of its own walk (AC-1) — nothing was missing from the index, the flag
+was what was wrong; and the `.bgcode` head read stored a document but parsed only 1–2 keys off this
+printer's files, so the slicer settings the module exists to show were not on the page (AC-13, AC-14,
+AC-30 — closed for the files whose chain the 64 KiB head reaches, §5).
 
 **Mount and ids used in the cells below.**
 `M=http://10.0.0.160:8080/api/v1/modules/com.github.aux.nothingmn.prusa-connect-printer-explorer`,
@@ -43,8 +44,8 @@ settings the module exists to show are not on the page (AC-13, AC-14).
 | AC-10 | Start Print from a row and from the details page both confirm, send nothing on Cancel, state the printer's own answer on confirm, and one confirmation sends one command. | **Tested by test only, deliberately — no print was started.** `TestPrintReadBack`, `TestPrintViewerIsRefused`, and `print_test.go`'s nonce, stale-confirmation and guard tests (`--- PASS`). Observed live: `GET /file` for a `.gcode` answers `"printable": {"allowed": true, "confirmation": {"nonce": "AAAAAGswSQPc…", "expires_at": …}}`, which is the confirmation half of the row. | 2026-12-26 |
 | AC-11 | With the grant withdrawn, the screen names the printer, shows the paste-ready request, and disables the print action with that reason. | **Not run**: withdrawing the grant changes the operator's live authorisation, and the page half needs a browser. | 2026-12-26 |
 | AC-12 | A release cut from a `v*` tag installs, and the bundle at `/api/v1/modules/{namespace}/ui/<entry>` answers 200 with its bytes. | The release was built from a clean `git archive HEAD` of `846539f` (**no tag** — see §3) and installed with `module add -approve -from /config/config.d/pex-release-846539f github.com/nothingmn/prusa-connect-printer-explorer@0.1.0`, which answered `checksums 10 files verified against checksums.txt`. `curl -s "$M/ui/ui/index.js"` → **200, 111,768 bytes**, `sha256: a9fd8e442634f694df9ee5e622cff85cf1c0c5e607bbe8746ddc141df95cee6a` — equal to the committed `ui/dist/ui/index.js` and to the release's own `checksums.txt`. `$M/ui/index.js` answers 404, which is the mount prefix plus the manifest's `entry: ui/index.js`. | 2026-12-26 |
-| AC-13 | With the head read on, a `.bgcode` gains material, nozzle, layer height, model and duration inside 64 KiB; with the deep read off, the full-read request and byte counters are unchanged and no raw document exists for that version. | **Partly closed, and one defect found.** The counters and the caps hold: `"head": {"requests": 131, "bytes": 106402}` — about **812 bytes a read**, far inside 64 KiB — and with `enrich_gcode_full_read false`, `"full": {"requests": 0, "bytes": 0}`. `raw_documents` counts only what was stored, and there a defect surfaced: the reader stamped a document with its path and its source but **not its version**, so `Store.WriteDoc` refused every one (`store: a raw document names no version`) and `meta/` stayed empty through 1,142 reads and 914,804 bytes. Fixed mid-run (the version now comes in from the record: `TestAHeadReadFilesItsDocumentUnderTheRecordsVersion`); after the fix and a restart, 548 documents were written in two minutes. **What is still not closed:** every one of those live `.bgcode` reads answers `config_state: "failed"` with **1–2 keys**, so the settings the criterion asks for are not on the page for these files — the `.bgcode` block is not being parsed off this printer's files, which is its own defect and is recorded as open, not as a pass. | 2026-12-26 |
-| AC-14 | After a deep read the details page groups the slicer configuration and every key in the block appears on the page or in the everything-else table. | **Not closed.** `GET /file` answers the grouping structure (`slicer.sections`, `slicer.everything_else`) and the name-derived fields, but every live `.bgcode` read above stopped at 1–2 keys with `config_state "failed"`, so there is no block to group on this printer's files. `TestEveryKeyLandsSomewhere` holds the grouping itself (`--- PASS`); the live half does not hold. | 2026-12-26 |
+| AC-13 | With the head read on, a `.bgcode` gains material, nozzle, layer height, model and duration inside 64 KiB; with the deep read off, the full-read request and byte counters are unchanged and no raw document exists for that version. | **Closed, §5.3 and §5.4.** `GET /file` for `usb/fence/two_algiz_0.4n_0.2mm_PETG_MK4IS_20h42m.bgcode` answers `config_state: "head"`, `config_keys: 388`, `printer_model: "MK4IS"`, `filament_type: "PETG"`, `nozzle_diameter: "0.4"`, `layer_height: "0.2"`, `filament used [g]: "581.15"`, `estimated printing time (normal mode): "20h 42m 21s"` — every one off the printer's own bytes, where §4.7's five came off the file name. The head read that produced it was **59,187 bytes**, inside the 64 KiB cap; the pass was 1,938 requests and 127,008,768 bytes. With `enrich_gcode_full_read false`, `"full": {"requests": 0, "bytes": 0}`. **What the row also records:** 7 of the 659 `.bgcode` versions on this stick have a chain that fits the cap and the other 652 were re-read and skipped with `the read stopped before the file's metadata was whole` — the ordering measurement in §5.4, which is the operator's decision and not a closed criterion. The two earlier defects in this row (no version on the document, one or two keys a read) are fixed: §4.7 and §5.5. | 2026-12-27 |
+| AC-14 | After a deep read the details page groups the slicer configuration and every key in the block appears on the page or in the everything-else table. | **Closed, §5.3.** The same answer carries `slicer.state: "head"`, `slicer.keys: 388`, eight groups (`adhesion` 4, `filament` 10, `layers` 8, `multi` 3, `speed` 7, `supports` 5, `surface` 5, `temperatures` 6 = 48 keys) and **340 keys in `everything_else`** — 388 in all, which is the number `config_keys` carries, so no key of the block is dropped. `TestEveryKeyLandsSomewhere` (`--- PASS`) holds the grouping itself. The same holds for `usb/rob/cable_box/lid_2_0.4n_0.2mm_PLA_MK4IS_2h59m.bgcode` (388 keys). **Scoped to the seven files whose chain the head read reaches**: a file whose chain is longer than 64 KiB has no slicer block to group, and its page says why (§5.4). | 2026-12-27 |
 | AC-15 | The deep read stops at its daily budget, resumes after a restart without re-reading, never runs during a print, and an unread file says so on its page. | Budget and restart: `enrich_gcode_daily_mb 500`; with the read switched off, `"full": {"requests": 0}`; `raw_documents` and the queue survived every restart (each start logged `loaded from disk: 1248 files, 341 folders` and no completed version was read twice). **A defect was found here and fixed**: one 90 MB `.gcode` the printer could not deliver inside the client's deadline was asked for three times — 38 requests, 102 MB, nothing stored — and starved the walk to three folder reads a minute; `TestAFullReadThePrinterCannotFinishIsNotRetried` now holds it to one ask. An unread file says so: `config_state "none"`, `groups_note.sha256: "not computed: the file has not been read to the end"`. Pause-during-print is `TestNoReadWhilePrinting` (test-only; nothing printed). | 2026-12-26 |
 | AC-16 | A deep read leaves nothing behind, an interrupted download leaves no partial file after the next start, and a recorded SHA-256 equals an independent hash of the same file. | The temporary slot held exactly one `download-*.part` while a read was in flight and nothing else; `TestTempFileRemovedOnEveryPath` covers success, 404, a truncated read and a cancelled context (`--- PASS`); the store sweeps a leftover at every start. **An independent SHA-256 of a file on the stick was not taken** — that needs the PrusaLink credentials outside the module, which this session does not hold. | 2026-12-26 |
 | AC-17 | With PrusaLink configured a viewer sees the preview in the grid and on the details page; without it the operator sees it and the viewer sees the reason placeholder; an invisible printer's `/thumbnail` answers byte-identically to a nonexistent one; no image bytes on disk. | Measured with PrusaLink configured: `GET "$M/thumbnail?printer=$P&path=usb/lori/box/…bgcode"` → **`200 image/png`, 94,395 bytes, PNG magic `89504e47`**; a `.gcode` → `200 image/png`, 23,567 bytes. A firmware file with no picture → **`503 PREVIEW_UNAVAILABLE`**, not 404, because the resolve finds no entry (§9.9 step 3) — recorded, with the note in `docs/audit.md` §2 that its sentence names the *unconfigured* state. No image bytes on disk: the data directory holds only JSON and the in-flight `.part`. The viewer/operator split and the byte-identical invisible answer are `TestPictureAbsentIs404` and `TestInvisibleEqualsNonexistent` (test-only). | 2026-12-26 |
@@ -60,7 +61,7 @@ settings the module exists to show are not on the page (AC-13, AC-14).
 | AC-27 | A viewer's `POST /bridges` is refused by a direct request, and so is an operator's change to a slot bound to a printer they may not operate; the store is unchanged after each refusal. An operator's change of all four values answers with them, is written to `bridges.json`, and is still there after a restart; an empty slot cannot be switched on; a budget outside 1 to 10240 answers the clamped value. | **Refusals and the clamp by test; the write and the restart on the live instance.** `TestBridgeMutationIsRefusedForAViewer`, `TestBridgeMutationRefusesACallerWithoutThatPrinter`, `TestBridgePreferencesAreStoredAndAnswered`, `TestAnEmptySlotCannotBeSwitchedOnThroughTheRoute`, `TestTheBridgeBudgetIsClamped` (`--- PASS`). Live: `POST /bridges {"slot":1,"daily_mb":600}` → `200` with `prefs.daily_mb: 600` in the answer, the same value after a fresh `GET`, and `500` after the restore `POST` — so the write lands, is read back, and survives; `bridges.json` at the data-directory root is that record. **The restart that proves persistence is the one §4.1's reinstall forced** (two restarts in all, §4.9), and the preference read back afterwards. | 2026-12-27 |
 | AC-28 | The light index serves before the deep tier runs: with a printer whose first pass has completed, `/files` answers every row immediately, `building` is false within one pass of completion, and the first head read happens only after that completion. | **Closed live, §4.5.** After the restart the module answered `/files` from the index it held (`total: 1248`, 50 pages) while its pass ran, `building: true`; at **00:57:15** the pass completed and `building` fell to `false` with 1248 files — the host announced the folders of the module's own walk throughout (`218` `folder … changed on the printer` lines in six minutes), and the flag still fell, which is PMC-07's fix behaving on the live instance where the earlier run's defect was found. The deep tier's counters stayed `0` until that completion. | 2026-12-27 |
 | AC-29 | A rebuild is a generation: during one, `/files` keeps answering the live index unchanged, `/status` and `/files` report the new generation as staged, and the swap makes all of the new tree appear at once with the previous generation kept for a rollback. | **Carried by test; the live swap was not pulled.** `TestFilesAndStatusCarryTheGeneration` and `TestPrinterRowCarriesItsGeneration` (`--- PASS`) hold the figures on both routes. Live, both answers carry the fields and agree: `/files` index `{"generation": 1, "full_pass_at": null, "rebuild_staged": false}` and `/status` printer `generation 1, full_pass_at null, rebuild_staged false`. **No staging was exercised:** a rebuild is `POST /reindex`, the operator's own trigger, and this run was authorised a deploy and a restart, not a rebuild of his live index. `full_pass_at` is `null` because generation 1 on this instance predates the pointer (§4.5). | 2026-12-27 |
-| AC-30 | A rebuilt generation is not swapped in until its walk, its history and every eligible `.bgcode` head read have landed; a `.bgcode` head read of a real file answers every key its metadata blocks carry. | **The parser is closed by test, the live file is not — and the reason is a finding, §4.7.** `TestFileAnswerCarriesTheHeadReadsFields` (`--- PASS`) holds `printer_model`, `filament_type`, `nozzle_diameter`, `layer_height`, filament grams and the estimated time off a `.bgcode` read. Live, `GET /file` for `usb/battery_box/18350_3x2_sealed_SEAL_4_0.4n_0.2mm_FLEX_MK4IS_4m.bgcode` still answers `config_state: "failed"`, `config_keys: 1` — because every `.bgcode` version on this stick was read by the **pre-fix** build (`meta/` holds 661 documents, each ~449 bytes with `read_bytes: 810`), a stored document counts as read, and a version read once is never read twice (FR-83, FR-119). The queue holds 5 items, all of them paths the printer no longer has. Not written up as closed: the fix cannot reach data already read without a decision about re-reading an incomplete document. | 2026-12-27 |
+| AC-30 | A rebuilt generation is not swapped in until its walk, its history and every eligible `.bgcode` head read have landed; a `.bgcode` head read of a real file answers every key its metadata blocks carry. | **Closed, §5.3 and §5.1.** The live half: `GET /file` for `usb/fence/two_algiz_0.4n_0.2mm_PETG_MK4IS_20h42m.bgcode` answers all 388 keys its blocks carry, including the six named values §4.7 could not get. The generation half: the swap's third condition was never wired (`walk.Options.DeepDone` was unset, so a staged generation answered it for itself) and is now the enrichment worker's own `Complete`, which asks the same whole-document question this wave wrote — `TestTheSwapWaitsForTheDeepReads` (`--- PASS`) and the walk's own gate tests. **No rebuild was staged**: `POST /reindex` is the operator's trigger (§5.7). | 2026-12-27 |
 
 ---
 
@@ -374,11 +375,13 @@ restarts. `GET /file` for
  "estimated_seconds":240,"filament_g":null,"config_state":"failed","config_keys":1}
 ```
 
-Name-derived values are there and the parsed ones are not. **Closing it is a decision, not a fix**: either
+Name-derived values are there and the parsed ones are not. **Closing it was a decision, not a fix**: either
 the operator clears this printer's enrichment record so the 666 versions are read again (about four
 minutes of the printer's time, the module's own data and nothing on the stick), or FR-83 gains a clause —
-a stored document that is not `complete` does not count as read. Neither is a developer's call, so AC-30
-above stays open with its reason.
+a stored document that is not `complete` does not count as read. The second was taken (`PMC-08`), the
+record was left in place, and §4.10 is what happened when the fixed reader was finally allowed to run:
+the values above are the file's settings now, and the reading also found that the 64 KiB head fits seven
+of the 659 versions on this stick.
 
 Also corrected here, from §4.5: **AC-1's open defect is closed.** `building` fell by itself at 00:57:15
 over a full index while the host announced every folder of the module's own walk.
@@ -417,4 +420,168 @@ commit and installed again, which is the second of the two restarts.
 - **One printer only**, so the suggested-host case with a free address, and the per-bridge
   printer-permission case (a second printer a caller may not operate), are held by tests rather than seen
   live.
-- **The head-read sample is open** (§4.7), for the reason it gives.
+- **The head-read sample was open** when §4.9 was written (§4.7); §5 closes it, and leaves the head
+  read's 64 KiB ceiling where FR-88 put it.
+
+## 5. The wave E redeploy — an incomplete document stops counting as a read (2026-12-27)
+
+The ruling §4.7 left with the operator was taken as `PMC-08`: a stored document that is not the whole
+of the file's metadata does not count as a read. This section is what the fixed reader answered once it
+was allowed to run — the values §4.7 could not get — and the measurement that came out with them.
+
+Three installs and three restarts, each from a clean `git archive` of `main` and each with the same
+identifier and version, so the instance name and the grant subject never moved. The first was the rule
+itself; the second carried a reader change that the live run proved wrong (§5.4); the third is what is
+running now, from `1a9f10d`. `prusa_connect_db` was not touched, no printer job was started, nothing on
+the operator's stick was written, and no tag, release or publish was made.
+
+### 5.1 What the rule does, and the test that fails without it
+
+A version counts as read only when its stored document carries the whole metadata prefix: for a head
+read `saw_gcode`, for a whole-file read `complete`. Three things follow, all in `internal/enrich`:
+
+- a read that is not whole is stored and marked, what it holds still lands on the record, and the
+  version keeps its place in the queue and is asked again — after three attempts it is recorded as
+  skipped with `the read stopped before the file's metadata was whole, so it is not read again`;
+- the completed list is a cache of that answer, so the first pass after a start reconciles it with the
+  documents on disk and a version it holds whose document is not whole goes back on the queue;
+- a staged generation's swap asks the same question (`walk.Options.DeepDone`, which had never been
+  wired: a rebuilt generation answered that condition for itself).
+
+```
+$ docker run … golang:1.26.11 sh -c 'go test ./internal/enrich/... -count=1 -run "StoredDocument|NotWholeIsNotCounted" -v'
+--- PASS: TestAStoredDocumentThatIsNotWholeIsReadAgain
+--- PASS: TestAStoredDocumentThatIsWholeIsLeftAlone
+--- PASS: TestAReadThatIsNotWholeIsNotCounted
+$ # with Whole() reverted to "a stored document counts as read":
+--- FAIL: TestAStoredDocumentThatIsNotWholeIsReadAgain
+    worker_test.go:942: a version whose stored document is not whole was not queued again
+--- FAIL: TestAReadThatIsNotWholeIsNotCounted
+    worker_test.go:1023: attempt 1 counted as a read: [dae3ad7abb507c7e3c7359baecdc6185]
+```
+
+### 5.2 The re-read, as the counters show it
+
+The queue refilled from the stored documents and drained over about twenty-five minutes, at the
+printer's own pace and behind a light pass the restart had started:
+
+```
+$ curl -s "$M/status" | … printers[0].enrich
+01:29:30Z  head 0     queue 5    skipped 8      ← after the restart, before the light pass
+01:30:30Z  head 133   queue 607  skipped 52
+01:32:30Z  head 464   queue 497  skipped 162
+01:39:53Z  head 1543  queue 137  skipped 522    ← building fell to false at 01:39:34
+01:43:14Z  head 1938  queue 5    skipped 654
+```
+
+`queue_depth: 5` is the five paths the printer no longer has, which have been in that queue since the
+first run and are dropped by the next rebuild. **654 of the 659 versions were re-read and skipped**, and
+**7 were read whole**:
+
+```
+$ docker exec prusa_connect cat …/07e893bb…/enrich.json | python3 -c '…'
+completed 7
+queue 5
+skipped 654
+skip reasons [("the read stopped before the file's metadata was whole, so it is not read again", 654)]
+$ docker exec prusa_connect sh -c 'cd …/gen/1/meta; grep -l saw_gcode *.json | wc -l'
+7
+```
+
+### 5.3 The answer AC-13 and AC-14 were waiting for
+
+`GET /file` for `usb/fence/two_algiz_0.4n_0.2mm_PETG_MK4IS_20h42m.bgcode`, whose head document is one of
+the seven — `read_bytes` 59,187, `saw_gcode` true, 388 configuration keys:
+
+```
+$ curl -s "$M/file?printer=$P&path=usb/fence/two_algiz_0.4n_0.2mm_PETG_MK4IS_20h42m.bgcode"
+ file.config_state         head          (was "failed")
+ file.config_keys          388           (was 1)
+ file.printer_model        MK4
+ file.material             PETG
+ file.nozzle_mm            0.4
+ file.layer_height_mm      0.2
+ file.estimated_seconds    74520
+ slicer.state / .keys      head / 388
+ slicer.sections           adhesion 4, filament 10, layers 8, multi 3, speed 7, supports 5, surface 5,
+                           temperatures 6
+ slicer.everything_else    340 keys
+   printer_model                    MK4IS
+   filament_type                    PETG
+   nozzle_diameter                  0.4
+   layer_height                     0.2
+   filament used [g]                581.15
+   estimated printing time (normal mode)  20h 42m 21s
+```
+
+The same answer for `usb/rob/cable_box/lid_2_0.4n_0.2mm_PLA_MK4IS_2h59m.bgcode` reads `config_keys: 388`,
+`filament used [g] = 116.89`, `estimated printing time (normal mode) = 2h 58m 37s`, `filament_type = PLA`.
+Every one of those six values is off the printer's own bytes, and §4.7's five were off the file name.
+
+### 5.4 The measurement: the head read's 64 KiB does not fit this stick
+
+FR-83's rule and the reader are right; the ceiling is what fails. The writer emits the file, printer and
+print blocks, then the pictures, then the slicer block — the several hundred settings — then the G-code
+block. A chain on this stick runs 60–150 KB, so **7 of 659 versions fit inside FR-88's 64 KiB** and the
+rest stop before their slicer block. The second install of this wave tried the opposite assumption — that
+the pictures come last, so a picture could end the walk — and answered 24 keys of about 300 for 646
+files while calling the document whole. It was reverted in `1a9f10d`.
+
+The measured numbers: a file that fits read 59,187–60,218 bytes; the ones that do not were still reading
+at the 65,536-byte ceiling, 1,938 head requests and 127,008,768 bytes for the pass. **Raising the ceiling
+is the operator's decision and was not taken here** (FR-88, NFR-12): at 256 KiB a 60–150 KB chain is read
+in full, the read still closes at the G-code block so the cost is each file's own prefix — about 100 MB
+and ten minutes of printer time for this tree instead of 43.6 MB and four — and the 654 entries recorded
+as skipped would have to be cleared in the module's own `enrich.json` for them to be read again, exactly
+as a raised daily budget does not clear a file skipped as too large.
+
+### 5.5 Two defects the run found in the reader and the index, both fixed with a test
+
+- **A cut-short head read named no version**, so the store refused it (`store: a raw document names no
+  version`), the printer was asked three times for an answer this module would not keep, and nothing was
+  written. `TestACutShortHeadReadNamesItsVersion` fails with `version "", want "v1"` on the code before
+  the fix.
+- **The module died mid-pass**: `fatal error: concurrent map iteration and map write` at 01:19:45, with
+  650 reads in flight, in `store.Write` reached from `walk.publish` from the enrichment worker. `publish`
+  built the snapshot and encoded the document outside the lock the walk writes that document under. The
+  core restarted the module and its counters began again from zero — that is why the first install's
+  request count reappears in §5.2's timeline. Both reads now happen under the lock;
+  `TestAPublishDuringAReadIsNotAFatalError` reports `WARNING: DATA RACE` on the code before the fix.
+
+### 5.6 The state the instance is left in
+
+```
+$ curl -s "$M/files?page=1" | …      total 1248 · pages 50 · 25 rows
+  index {"files":1248,"printers":1,"building":false,
+         "completed_at":"2026-12-27T01:39:34.018428439Z","generation":1,
+         "full_pass_at":null,"rebuild_staged":false,"storage":"mounted","connection":"connected"}
+$ curl -s "$M/printers" | …          index {"state":"idle","files":1248,"folders":341,
+                                      "deferred_folders":0,"building":false,"generation":1}
+$ curl -s "$M/bridges" | …           can_change true · configured 1 · count 5 · bound 1
+  slot1 {"state":"bound","host":"10.0.0.114","user":"maker","password_set":true,
+         "prefs":{"enabled":true,"head_read":true,"full_read":false,"daily_mb":500}}
+$ docker exec prusa_connect sh -c '… grep VmRSS /proc/<module>/status'
+VmRSS: 22908 kB                       ← 22.4 MiB, against NFR-1's 48 MiB and the manifest's 64 MiB
+$ docker ps | grep prusa_connect
+prusa_connect Up 18 minutes (healthy)
+$ curl -s …/grants/subject/sink:prusa-connect-printer-explorer/direct
+{"subject":"sink:prusa-connect-printer-explorer","items":[{"object":"device:07e893bb-…","relation":"operator","subject":"sink:prusa-connect-printer-explorer"}]}
+```
+
+The counts, the folders, the generation and every `full_pass_at`/`rebuild_staged` field are what they were
+before the wave; the grant survived all three installs; `building` fell by itself at 01:39:34 over the
+pass the restart had started.
+
+### 5.7 What was not done
+
+- **No tag, no release, no publish.** `module.yaml`, the binary's literal and `CHANGELOG.md`'s newest
+  heading still read `0.1.0`, and the number was not bumped.
+- **The head read's ceiling was left where FR-88 put it** (§5.4). It is the one change that would make
+  this feature work for the whole tree and it is the operator's to take.
+- **`POST /reindex` and `POST /print` were not called**; the module's own enrichment document was reset
+  once, under §5.1's rule, and nothing else in it was edited by hand.
+- **One leftover defect, recorded and not fixed:** a folder read carries `config_state`, `config_keys`,
+  `raw_doc`, `sha256` and the tool counts forward, but not the header-derived fields — so a file whose
+  name carries no grams answers `filament_g: null` on the record although its block holds
+  `filament used [g] = 581.15`. The page still shows the value in the slicer table; the grid's grams
+  column is what is empty. `internal/walk/walk.go`'s carry is where the six fields belong.
