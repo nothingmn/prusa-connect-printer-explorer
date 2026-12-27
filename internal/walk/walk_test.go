@@ -3,6 +3,7 @@ package walk
 import (
 	"context"
 	"errors"
+	"sort"
 	"sync"
 	"testing"
 	"time"
@@ -94,22 +95,192 @@ func (d *devices) starts() []time.Time {
 	return append([]time.Time(nil), d.at...)
 }
 
-// memory is one fake data directory: the documents a test can read back.
+// memory is one fake data directory: the documents a test can read back, and the generation
+// pointer that says which of them is live.
 type memory struct {
 	mu      sync.Mutex
 	indexes map[string]index.Document
 	enrich  map[string]index.EnrichDocument
 	walks   map[string]store.WalkDocument
 	docs    map[string]int
+
+	// The generation half: one document per generation per printer, the pointer that names
+	// the live one, the build in progress, and what a reuse pass was told to copy.
+	gens     map[string]map[int]index.Document
+	pointers map[string]store.GenerationPointer
+	staged   map[string]int
+	reused   map[string]int
+	pruned   map[string][]int
 }
 
 func newMemory() *memory {
 	return &memory{
-		indexes: map[string]index.Document{},
-		enrich:  map[string]index.EnrichDocument{},
-		walks:   map[string]store.WalkDocument{},
-		docs:    map[string]int{},
+		indexes:  map[string]index.Document{},
+		enrich:   map[string]index.EnrichDocument{},
+		walks:    map[string]store.WalkDocument{},
+		docs:     map[string]int{},
+		gens:     map[string]map[int]index.Document{},
+		pointers: map[string]store.GenerationPointer{},
+		staged:   map[string]int{},
+		reused:   map[string]int{},
+		pruned:   map[string][]int{},
 	}
+}
+
+// pointerLocked answers one printer's generation pointer, and 1 for a printer nothing has
+// pointed anywhere yet.
+func (m *memory) pointerLocked(printerID string) store.GenerationPointer {
+	held, present := m.pointers[printerID]
+	if !present || held.Generation == 0 {
+		return store.GenerationPointer{SchemaVersion: store.SchemaVersion, Generation: 1}
+	}
+
+	return held
+}
+
+// ReadAt answers one generation's document.
+func (m *memory) ReadAt(printerID string, generation int) (index.Document, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	held, present := m.gens[printerID][generation]
+	if !present {
+		return index.Document{}, store.ErrNoDocument
+	}
+
+	return held, nil
+}
+
+// WriteAt replaces one generation's document.
+func (m *memory) WriteAt(printerID string, generation int, doc index.Document) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.gens[printerID] == nil {
+		m.gens[printerID] = map[int]index.Document{}
+	}
+
+	m.gens[printerID][generation] = doc
+
+	if generation == m.pointerLocked(printerID).Generation {
+		m.indexes[printerID] = doc
+	}
+
+	return nil
+}
+
+// ReadWalkAt and WriteWalkAt are the scheduler's record per generation, which the fake keeps
+// in one place: a test reads the live one through ReadWalk.
+func (m *memory) ReadWalkAt(printerID string, generation int) (store.WalkDocument, error) {
+	return m.ReadWalk(printerID)
+}
+
+// WriteWalkAt keeps one generation's record beside the live one.
+func (m *memory) WriteWalkAt(printerID string, generation int, doc store.WalkDocument) error {
+	return m.WriteWalk(printerID, doc)
+}
+
+// Current answers the pointer.
+func (m *memory) Current(printerID string) (store.GenerationPointer, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.pointerLocked(printerID), nil
+}
+
+// Staged answers the build in progress.
+func (m *memory) Staged(printerID string) (int, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	generation, present := m.staged[printerID]
+
+	return generation, present
+}
+
+// Begin opens the next generation and records it as staged.
+func (m *memory) Begin(printerID string, now time.Time) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	next := m.pointerLocked(printerID).Generation
+
+	for number := range m.gens[printerID] {
+		if number > next {
+			next = number
+		}
+	}
+
+	if held, present := m.staged[printerID]; present && held > next {
+		next = held
+	}
+
+	next++
+
+	if m.gens[printerID] == nil {
+		m.gens[printerID] = map[int]index.Document{}
+	}
+
+	m.staged[printerID] = next
+
+	return next, nil
+}
+
+// Swap makes one staged generation live.
+func (m *memory) Swap(printerID string, generation int, now time.Time) (store.GenerationPointer, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	previous := m.pointerLocked(printerID).Generation
+
+	next := store.GenerationPointer{
+		SchemaVersion: store.SchemaVersion, Generation: generation, Previous: previous, FullPassAt: now.UTC(),
+	}
+
+	m.pointers[printerID] = next
+	delete(m.staged, printerID)
+
+	if held, present := m.gens[printerID][generation]; present {
+		m.indexes[printerID] = held
+	}
+
+	return next, nil
+}
+
+// PruneGenerations keeps the live one and the one before it.
+func (m *memory) PruneGenerations(printerID string) ([]int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	pointer := m.pointerLocked(printerID)
+
+	removed := make([]int, 0, len(m.gens[printerID]))
+
+	for number := range m.gens[printerID] {
+		if number == pointer.Generation || number == pointer.Previous {
+			continue
+		}
+
+		delete(m.gens[printerID], number)
+
+		removed = append(removed, number)
+	}
+
+	sort.Ints(removed)
+	m.pruned[printerID] = removed
+
+	return removed, nil
+}
+
+// ReuseDocs counts what a rebuild would have copied: the versions the new generation still
+// carries that the old one has a document for.
+func (m *memory) ReuseDocs(printerID string, from, to int, live map[string]bool) (int, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	m.reused[printerID] = len(live)
+
+	return len(live), nil
 }
 
 func (m *memory) Read(printerID string) (index.Document, error) {
@@ -135,6 +306,13 @@ func (m *memory) Write(printerID string, doc index.Document) error {
 	defer m.mu.Unlock()
 
 	m.indexes[printerID] = doc
+
+	// The live generation's own copy, which is what a rollback reads.
+	if m.gens[printerID] == nil {
+		m.gens[printerID] = map[int]index.Document{}
+	}
+
+	m.gens[printerID][m.pointerLocked(printerID).Generation] = doc
 
 	return nil
 }
@@ -207,6 +385,14 @@ type scheduler struct {
 func newScheduler(t *testing.T, ids ...string) *scheduler {
 	t.Helper()
 
+	return newSchedulerWith(t, Options{}, ids...)
+}
+
+// newSchedulerWith is newScheduler with options of the test's own: the deep-completion question a
+// rebuild asks is the one a test needs to answer here.
+func newSchedulerWith(t *testing.T, extra Options, ids ...string) *scheduler {
+	t.Helper()
+
 	if len(ids) == 0 {
 		ids = []string{printerA, printerB}
 	}
@@ -218,12 +404,12 @@ func newScheduler(t *testing.T, ids ...string) *scheduler {
 		now:     time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC),
 	}
 
-	held.Scheduler = New(held.devices, held.store, held.pub, Options{
-		Logf:  func(string, ...any) {},
-		Names: func() ([]string, []string) { return []string{"PLA", "PETG"}, []string{"MK4", "MK3S"} },
-		Now:   held.clock,
-		Sleep: func(context.Context, time.Duration) bool { return true },
-	})
+	extra.Logf = func(string, ...any) {}
+	extra.Names = func() ([]string, []string) { return []string{"PLA", "PETG"}, []string{"MK4", "MK3S"} }
+	extra.Now = held.clock
+	extra.Sleep = func(context.Context, time.Duration) bool { return true }
+
+	held.Scheduler = New(held.devices, held.store, held.pub, extra)
 
 	if err := held.Sync(ids); err != nil {
 		t.Fatalf("sync the scheduler: %v", err)
@@ -646,7 +832,8 @@ func TestStorageAbsentFreezesRemovals(t *testing.T) {
 	}
 }
 
-// TestSweepPerPrinter is §8.5: each printer carries its own next sweep, and a sweep is a full pass.
+// TestSweepPerPrinter is §8.5 and PMC-06: each printer carries its own next sweep, and a
+// sweep is a full rebuild — a new generation built beside the live index and swapped in.
 func TestSweepPerPrinter(t *testing.T) {
 	held := newScheduler(t, printerA)
 
@@ -668,11 +855,43 @@ func TestSweepPerPrinter(t *testing.T) {
 
 	held.advance(SweepEvery + time.Minute)
 
+	// The sweep starts a generation rather than editing the live index: the live one still
+	// answers with its one file while the build runs, and the two appear once it is swapped.
 	held.tick(t)
-	held.tick(t)
+
+	if got := len(held.snapshot(t, printerA).Files); got != 1 {
+		t.Fatalf("the live index answered %d files mid-rebuild, and it must keep serving what it has", got)
+	}
+
+	if _, building := held.StagedOf(printerA); !building {
+		t.Fatal("the sweep did not start a rebuild")
+	}
+
+	// The build walks its folders, takes its history and is swapped in.
+	for at := 0; at < 10; at++ {
+		held.tick(t)
+
+		if got := len(held.snapshot(t, printerA).Files); got == 2 {
+			break
+		}
+	}
 
 	if got := len(held.snapshot(t, printerA).Files); got != 2 {
 		t.Fatalf("the sweep published %d files, want the two the folder holds", got)
+	}
+
+	generation := held.GenerationOf(printerA)
+
+	if generation.Generation != 2 {
+		t.Fatalf("the live generation is %d after one rebuild, want 2", generation.Generation)
+	}
+
+	if generation.Staged {
+		t.Fatal("a build is still staged after the swap")
+	}
+
+	if generation.FullPassAt.IsZero() {
+		t.Fatal("the swap did not record when the full pass completed")
 	}
 }
 

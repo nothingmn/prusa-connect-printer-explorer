@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -56,18 +57,37 @@ type Store interface {
 	NewTempFile() (*os.File, error)
 }
 
+// Prefs is the four values one bridge's preferences decide, as the worker reads them: the two
+// reads and the day's budget.
+type Prefs struct {
+	HeadRead bool
+	FullRead bool
+	DailyMB  int
+}
+
 // Options is how a worker is built.
 type Options struct {
 	// Logf takes one transition line. Nil logs nothing.
 	Logf func(format string, args ...any)
 	// Now replaces the clock a test measures with.
 	Now func() time.Time
-	// HeadRead is enrich_from_prusalink: the .bgcode head read.
+	// HeadRead is enrich_from_prusalink: the .bgcode head read. It is the default a bridge
+	// starts from, and the answer for a printer no bridge names.
 	HeadRead bool
 	// FullRead is enrich_gcode_full_read: the whole-file .gcode read.
 	FullRead bool
 	// DailyMB is enrich_gcode_daily_mb, already clamped by the settings decode.
 	DailyMB int
+	// Client answers the PrusaLink client bound to one printer, and false when no enabled
+	// bridge addresses it. It is what makes five slots one answer at the read site: the worker
+	// asks per printer and never holds one client of its own (PMC-03).
+	Client func(printerID string) (*prusalink.Client, bool)
+	// PrefsFor answers one printer's bridge preferences, and false when no bridge names it. Nil
+	// means every printer starts from the three values above.
+	PrefsFor func(printerID string) (Prefs, bool)
+	// LightDone answers whether one printer's light pass has completed, which is what unlocks
+	// its deep reads (PMC-05). Nil unlocks them at once, which is what a test wants.
+	LightDone func(printerID string) bool
 	// Printing answers whether one printer has a job running. A read never starts while it
 	// does; the pause is about the metadata passes, not about the picture.
 	Printing func(printerID string) bool
@@ -96,6 +116,21 @@ type Applied struct {
 	SHA256      *string
 	Tools       []int
 	ToolChanges *int
+	// Derived is what the document says about the file in the record's own fields: the model,
+	// the material, the nozzle, the layer height, the filament and the estimated time. A
+	// name-derived value is never replaced by one of these (FR-86); they fill the gaps.
+	Derived Fields
+}
+
+// Fields is the handful of facts a read yields that the record itself carries, so a details
+// answer can state them without loading the raw document.
+type Fields struct {
+	PrinterModel     *string
+	Material         *string
+	NozzleMM         *float64
+	LayerHeightMM    *float64
+	FilamentGrams    *float64
+	EstimatedSeconds *int64
 }
 
 // Source is one read's tally.
@@ -119,9 +154,12 @@ type Worker struct {
 	now    func() time.Time
 	opts   Options
 
-	mu       sync.Mutex
-	off      *prusalink.OffReason
-	bound    map[string]bool
+	mu    sync.Mutex
+	off   *prusalink.OffReason
+	bound map[string]bool
+	// refused is the printers whose own PrusaLink refused the login. With five bridges a
+	// refusal is one bridge's, so it stops that printer's reads and no other's.
+	refused  map[string]bool
 	counters map[string]*printerCounters
 	order    []string
 	next     int
@@ -141,6 +179,7 @@ func New(client *prusalink.Client, st Store, where Printer, options Options) *Wo
 		now:      options.Now,
 		opts:     options,
 		bound:    map[string]bool{},
+		refused:  map[string]bool{},
 		counters: map[string]*printerCounters{},
 	}
 
@@ -271,6 +310,93 @@ func (w *Worker) Totals() Source {
 	return held
 }
 
+// refuse records that one printer's PrusaLink refused the credential.
+func (w *Worker) refuse(printerID string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	if w.refused == nil {
+		w.refused = map[string]bool{}
+	}
+
+	w.refused[printerID] = true
+}
+
+// refusedTo reports whether one printer refused the credential.
+func (w *Worker) refusedTo(printerID string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+
+	return w.refused[printerID]
+}
+
+// Complete answers whether every one of these file versions has had the read a rebuilt
+// generation waits for (PMC-07).
+//
+// Only the head read is waited on: it is the tier that runs by default and the one whose
+// absence would leave a page without its model and material. A whole-file `.gcode` read is
+// opportunistic by design — it is off unless the operator turns it on, and it stops at a daily
+// budget — so it never holds a generation back; what it has read carries across the swap
+// because the enrichment document is per printer and not per generation.
+func (w *Worker) Complete(printerID string, versions []string) bool {
+	if w.store == nil {
+		return true
+	}
+
+	doc, err := w.store.ReadEnrich(printerID)
+	if err != nil {
+		// A document that cannot be read is not evidence that the reads are done.
+		return false
+	}
+
+	done := make(map[string]bool, len(doc.Completed))
+
+	for _, key := range doc.Completed {
+		done[key] = true
+	}
+
+	snapshot, present := w.where.Get(printerID)
+	if !present || snapshot == nil {
+		return false
+	}
+
+	prefs := w.prefsFor(printerID)
+
+	for _, key := range versions {
+		record, known := recordForKey(snapshot, key)
+		if !known {
+			// A version the live index does not hold is one this worker could not have read
+			// from it, so it is not this question's business: the staged generation knows it
+			// exists, and its own read is what the queue carries.
+			continue
+		}
+
+		kind, wanted := kindOf(record, prefs)
+		if !wanted || kind != index.KindHead {
+			continue
+		}
+
+		if done[key] || doc.Skipped[key] != "" {
+			continue
+		}
+
+		return false
+	}
+
+	return true
+}
+
+// recordForKey answers the snapshot record one version key names.
+func recordForKey(snapshot *index.Snapshot, key string) (index.FileRecord, bool) {
+	for at := range snapshot.Files {
+		if index.VersionKey(snapshot.Files[at]) == key {
+			return snapshot.Files[at], true
+		}
+	}
+
+	return index.FileRecord{}, false
+}
+
 // Reads is how many files this worker has read since it started, which a test asserts and
 // /status reports as part of the counters.
 func (w *Worker) Reads() int {
@@ -314,12 +440,17 @@ const idleWait = 10 * time.Second
 
 // Tick makes at most one read and answers whether it made one. It is what Run calls, and it is
 // exported so a test can drive the worker without a clock.
+//
+// The three questions are asked per printer, because each printer has its own bridge: is a
+// bridge bound to it, has its light pass completed, and is it printing (PMC-03, PMC-05).
 func (w *Worker) Tick(ctx context.Context) bool {
-	if w.client == nil || w.store == nil || w.where == nil {
+	if w.store == nil || w.where == nil {
 		return false
 	}
 
-	if w.OffReason() != nil {
+	// One client means one bridge: a reason that stopped it stopped the whole worker. With a
+	// provider the answer is per printer, and the module-level reason is only what /status says.
+	if w.opts.Client == nil && w.OffReason() != nil {
 		return false
 	}
 
@@ -330,13 +461,25 @@ func (w *Worker) Tick(ctx context.Context) bool {
 			return false
 		}
 
-		if w.opts.Printing != nil && w.opts.Printing(printerID) {
-			// No read while that printer prints: one printer at a time, and a read never
-			// competes with a job for the printer's own time (§11.4).
+		if _, bound := w.clientFor(printerID); !bound {
 			continue
 		}
 
-		if !w.boundTo(printerID) {
+		if w.refusedTo(printerID) {
+			// This printer's own PrusaLink refused the credential: retrying it three hundred
+			// times hammers a login that will not answer differently.
+			continue
+		}
+
+		if w.opts.LightDone != nil && !w.opts.LightDone(printerID) {
+			// The deep tier starts after the light pass completes: there is no point reading the
+			// settings inside files whose file list has not been published yet.
+			continue
+		}
+
+		if w.opts.Printing != nil && w.opts.Printing(printerID) {
+			// No read while that printer prints: one printer at a time, and a read never
+			// competes with a job for the printer's own time (§11.4).
 			continue
 		}
 
@@ -372,6 +515,32 @@ func (w *Worker) rotation() []string {
 	return out
 }
 
+// clientFor answers the PrusaLink client one printer's reads go through: the bridge's own
+// client when the module supplies one, and the single client a test built otherwise.
+func (w *Worker) clientFor(printerID string) (*prusalink.Client, bool) {
+	if w.opts.Client != nil {
+		return w.opts.Client(printerID)
+	}
+
+	if w.client == nil || !w.boundTo(printerID) {
+		return nil, false
+	}
+
+	return w.client, true
+}
+
+// prefsFor answers the preferences one printer is read under: its bridge's, or the three
+// values this worker was built with.
+func (w *Worker) prefsFor(printerID string) Prefs {
+	if w.opts.PrefsFor != nil {
+		if held, ok := w.opts.PrefsFor(printerID); ok {
+			return held
+		}
+	}
+
+	return Prefs{HeadRead: w.opts.HeadRead, FullRead: w.opts.FullRead, DailyMB: w.opts.DailyMB}
+}
+
 // readOne makes one read for one printer, and answers whether it made one.
 func (w *Worker) readOne(ctx context.Context, printerID string) bool {
 	snapshot, ok := w.where.Get(printerID)
@@ -386,7 +555,12 @@ func (w *Worker) readOne(ctx context.Context, printerID string) bool {
 		return false
 	}
 
-	w.rebuild(&doc, snapshot)
+	client, bound := w.clientFor(printerID)
+	if !bound {
+		return false
+	}
+
+	w.rebuild(&doc, snapshot, w.prefsFor(printerID))
 
 	item, ok := w.pick(&doc, printerID)
 	if !ok {
@@ -402,14 +576,14 @@ func (w *Worker) readOne(ctx context.Context, printerID string) bool {
 		return false
 	}
 
-	if item.Kind == index.KindFull && w.tooLarge(sizeOf(*record)) {
+	if item.Kind == index.KindFull && w.tooLarge(sizeOf(*record), w.prefsFor(printerID)) {
 		w.skip(&doc, item, "this file is larger than the deep read's whole daily budget")
 		w.save(printerID, doc)
 
 		return true
 	}
 
-	w.perform(ctx, printerID, *record, item, &doc)
+	w.perform(ctx, printerID, client, *record, item, &doc)
 
 	return true
 }
@@ -417,7 +591,7 @@ func (w *Worker) readOne(ctx context.Context, printerID string) bool {
 // rebuild makes the document's queue hold exactly the versions the snapshot still carries
 // that have not been read: a file whose version changed re-enters, and a file that left takes
 // its item with it.
-func (w *Worker) rebuild(doc *index.EnrichDocument, snapshot *index.Snapshot) {
+func (w *Worker) rebuild(doc *index.EnrichDocument, snapshot *index.Snapshot, prefs Prefs) {
 	completed := make(map[string]bool, len(doc.Completed))
 	for _, key := range doc.Completed {
 		completed[key] = true
@@ -431,7 +605,7 @@ func (w *Worker) rebuild(doc *index.EnrichDocument, snapshot *index.Snapshot) {
 	wanted := make([]index.EnrichItem, 0, len(snapshot.Files))
 
 	for _, record := range snapshot.Files {
-		kind, ok := w.kindOf(record)
+		kind, ok := kindOf(record, prefs)
 		if !ok {
 			continue
 		}
@@ -484,15 +658,16 @@ func before(snapshot *index.Snapshot, a, b index.EnrichItem) bool {
 	return a.Path < b.Path
 }
 
-// kindOf answers which read one record wants, and false for a file neither read applies to.
-func (w *Worker) kindOf(record index.FileRecord) (string, bool) {
+// kindOf answers which read one record wants under one bridge's preferences, and false for a
+// file neither read applies to.
+func kindOf(record index.FileRecord, prefs Prefs) (string, bool) {
 	switch record.Extension {
 	case extensionBGCode:
-		if w.opts.HeadRead {
+		if prefs.HeadRead {
 			return index.KindHead, true
 		}
 	case extensionGCode:
-		if w.opts.FullRead {
+		if prefs.FullRead {
 			return index.KindFull, true
 		}
 	}
@@ -502,7 +677,9 @@ func (w *Worker) kindOf(record index.FileRecord) (string, bool) {
 
 // pick answers the next item to read: the first in the queue whose read may start now.
 func (w *Worker) pick(doc *index.EnrichDocument, printerID string) (index.EnrichItem, bool) {
-	budget := NewBudget(w.opts.DailyMB)
+	prefs := w.prefsFor(printerID)
+
+	budget := NewBudget(prefs.DailyMB)
 	budget.Spent = doc.SpentToday
 
 	for _, item := range doc.Queue {
@@ -512,7 +689,7 @@ func (w *Worker) pick(doc *index.EnrichDocument, printerID string) (index.Enrich
 			continue
 		}
 
-		if item.Kind == index.KindFull && w.tooLarge(item.SizeBytes) {
+		if item.Kind == index.KindFull && w.tooLarge(item.SizeBytes, prefs) {
 			// A file larger than a whole day's budget is never started, and the item is answered so
 			// the caller records why rather than retrying it for ever (FR-83).
 			return item, true
@@ -529,15 +706,18 @@ func (w *Worker) pick(doc *index.EnrichDocument, printerID string) (index.Enrich
 	return index.EnrichItem{}, false
 }
 
-// tooLarge reports whether a file can never be read at this budget (FR-83).
-func (w *Worker) tooLarge(size int64) bool {
-	return NewBudget(w.opts.DailyMB).LargerThanADay(size)
+// tooLarge reports whether a file can never be read at one bridge's budget (FR-83).
+func (w *Worker) tooLarge(size int64, prefs Prefs) bool {
+	return NewBudget(prefs.DailyMB).LargerThanADay(size)
 }
 
 // perform makes one read and applies it: the document on disk, the counters, and the record's
 // own state through the walk.
-func (w *Worker) perform(ctx context.Context, printerID string, record index.FileRecord, item index.EnrichItem, doc *index.EnrichDocument) {
-	state, keys, sum, tools, changes, err := w.read(ctx, printerID, record, item)
+func (w *Worker) perform(
+	ctx context.Context, printerID string, client *prusalink.Client,
+	record index.FileRecord, item index.EnrichItem, doc *index.EnrichDocument,
+) {
+	state, keys, sum, tools, changes, derived, err := w.read(ctx, printerID, client, record, item)
 
 	if err != nil {
 		item.Attempts++
@@ -566,8 +746,9 @@ func (w *Worker) perform(ctx context.Context, printerID string, record index.Fil
 
 		if errors.Is(err, prusalink.ErrRefused) {
 			// A refused login is not this file's fault, and retrying it three hundred times
-			// hammers the printer's own login: the reason goes on the module and the worker
-			// stops reading until the settings or the address change.
+			// hammers the printer's own login: the reason goes on the module and this printer
+			// stops being read until the settings or the address change.
+			w.refuse(printerID)
 			w.SetOffReason(&prusalink.OffReason{Code: prusalink.ReasonLogin, Sentence: "PrusaLink refused the username and password"})
 		}
 
@@ -586,7 +767,7 @@ func (w *Worker) perform(ctx context.Context, printerID string, record index.Fil
 	}
 
 	if item.Kind == index.KindFull && item.SizeBytes > 0 {
-		budget := NewBudget(w.opts.DailyMB)
+		budget := NewBudget(w.prefsFor(printerID).DailyMB)
 		budget.Spent = doc.SpentToday
 		budget.Spend(item.SizeBytes, w.now())
 		doc.SpentToday = budget.Spent
@@ -604,6 +785,7 @@ func (w *Worker) perform(ctx context.Context, printerID string, record index.Fil
 			SHA256:      sum,
 			Tools:       tools,
 			ToolChanges: changes,
+			Derived:     derived,
 		})
 	}
 
@@ -612,27 +794,27 @@ func (w *Worker) perform(ctx context.Context, printerID string, record index.Fil
 
 // read makes one read and answers what the record should carry.
 func (w *Worker) read(
-	ctx context.Context, printerID string, record index.FileRecord, item index.EnrichItem,
-) (state string, keys int, sum *string, tools []int, changes *int, err error) {
+	ctx context.Context, printerID string, client *prusalink.Client, record index.FileRecord, item index.EnrichItem,
+) (state string, keys int, sum *string, tools []int, changes *int, derived Fields, err error) {
 	var raw gcode.RawDocument
 
 	var bytes int64
 
 	switch item.Kind {
 	case index.KindHead:
-		raw, bytes, err = w.client.Head(ctx, record.Path, record.SizeBytes, index.Version(record))
+		raw, bytes, err = client.Head(ctx, record.Path, record.SizeBytes, index.Version(record))
 		state = index.ConfigHead
 	case index.KindFull:
-		raw, bytes, err = w.full(ctx, record.Path, record.SizeBytes, index.Version(record))
+		raw, bytes, err = w.full(ctx, client, record.Path, record.SizeBytes, index.Version(record))
 		state = index.ConfigFull
 	default:
-		return index.ConfigNone, 0, nil, nil, nil, fmt.Errorf("enrich: %q is not a read this worker makes", item.Kind)
+		return index.ConfigNone, 0, nil, nil, nil, Fields{}, fmt.Errorf("enrich: %q is not a read this worker makes", item.Kind)
 	}
 
 	w.count(printerID, item.Kind, bytes, err == nil)
 
 	if err != nil {
-		return index.ConfigFailed, 0, nil, nil, nil, err
+		return index.ConfigFailed, 0, nil, nil, nil, Fields{}, err
 	}
 
 	if !raw.Complete {
@@ -641,19 +823,102 @@ func (w *Worker) read(
 	}
 
 	if err = w.store.WriteDoc(printerID, raw); err != nil {
-		return index.ConfigFailed, 0, nil, nil, nil, err
+		return index.ConfigFailed, 0, nil, nil, nil, Fields{}, err
 	}
 
 	w.mu.Lock()
 	w.reads++
 	w.mu.Unlock()
 
-	return state, raw.ConfigKeys(), raw.SHA256, raw.ToolsUsedList(), raw.ToolChanges, nil
+	return state, raw.ConfigKeys(), raw.SHA256, raw.ToolsUsedList(), raw.ToolChanges, derivedFrom(raw), nil
 }
+
+// derivedFrom reads the record's own fields out of one raw document.
+//
+// The keys are the ones the measured files carry (data-model §7.1, §7.2): `printer_model`,
+// `filament_type`, `nozzle_diameter`, `layer_height`, `filament used [g]` and
+// `estimated printing time (normal mode)`. A per-extruder value is a `;`-separated list, and a
+// single-extruder printer is the common case, so the first part is the value; the whole list is
+// still in the raw document for a multi-material file. A key this build has never seen is not
+// guessed at, and the document keeps it (FR-79).
+func derivedFrom(raw gcode.RawDocument) Fields {
+	lookup := func(keys ...string) string {
+		for _, key := range keys {
+			if value, present := raw.Config[key]; present && strings.TrimSpace(value) != "" {
+				return value
+			}
+
+			if value, present := raw.Comments[key]; present && strings.TrimSpace(value) != "" {
+				return value
+			}
+		}
+
+		return ""
+	}
+
+	held := Fields{}
+
+	if model := lookup("printer_model"); model != "" {
+		held.PrinterModel = pointerTo(model)
+	}
+
+	if material := firstOf(lookup("filament_type")); material != "" {
+		held.Material = pointerTo(material)
+	}
+
+	if nozzle, ok := numberOf(firstOf(lookup("nozzle_diameter"))); ok {
+		held.NozzleMM = &nozzle
+	}
+
+	if height, ok := numberOf(firstOf(lookup("layer_height"))); ok {
+		held.LayerHeightMM = &height
+	}
+
+	if grams, ok := numberOf(lookup("filament used [g]", "total filament used [g]")); ok {
+		held.FilamentGrams = &grams
+	}
+
+	if estimate := lookup("estimated printing time (normal mode)", "estimated printing time"); estimate != "" {
+		if seconds := gcode.ParseDHMS(estimate); seconds > 0 {
+			held.EstimatedSeconds = &seconds
+		}
+	}
+
+	return held
+}
+
+// firstOf answers the first part of a `;`-separated per-extruder value.
+func firstOf(value string) string {
+	if at := strings.IndexByte(value, ';'); at >= 0 {
+		value = value[:at]
+	}
+
+	return strings.TrimSpace(value)
+}
+
+// numberOf reads one decimal value, and false for anything that is not one.
+func numberOf(value string) (float64, bool) {
+	trimmed := strings.TrimSpace(strings.Trim(value, `"`))
+	if trimmed == "" {
+		return 0, false
+	}
+
+	held, err := strconv.ParseFloat(trimmed, 64)
+	if err != nil {
+		return 0, false
+	}
+
+	return held, true
+}
+
+// pointerTo answers a pointer to one string.
+func pointerTo(value string) *string { return &value }
 
 // full makes the whole-file read, which needs the one temporary file: created here, and
 // removed on every path — success, a parse error, a truncated read, a cancelled context.
-func (w *Worker) full(ctx context.Context, filePath string, size int64, version string) (gcode.RawDocument, int64, error) {
+func (w *Worker) full(
+	ctx context.Context, client *prusalink.Client, filePath string, size int64, version string,
+) (gcode.RawDocument, int64, error) {
 	temp, err := w.store.NewTempFile()
 	if err != nil {
 		return gcode.RawDocument{}, 0, err
@@ -678,7 +943,7 @@ func (w *Worker) full(ctx context.Context, filePath string, size int64, version 
 		}
 	}
 
-	raw, written, err := w.client.Full(ctx, filePath, size, temp, version)
+	raw, written, err := client.Full(ctx, filePath, size, temp, version)
 	if err != nil {
 		return gcode.RawDocument{}, written, err
 	}

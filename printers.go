@@ -9,6 +9,7 @@ import (
 
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/fleet"
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/index"
+	"github.com/nothingmn/prusa-connect-printer-explorer/internal/walk"
 )
 
 // errNoStore is a start with no data directory: nothing can be kept, so every write refuses.
@@ -244,23 +245,45 @@ func (a *app) storageOf(printerID string) string {
 }
 
 // indexLine is one printer's index, from the snapshot a request reads.
+//
+// `building` is the snapshot's own walk state, which the walk sets from the pass's two sets:
+// a pass is walking while a folder it discovered is unread, and idle the moment every one has
+// been read (PMC-07). A generation's figures travel beside it.
 func (a *app) indexLine(printerID string) indexLine {
+	generation := walk.Generation{}
+
+	if a.walk != nil {
+		generation = a.walk.GenerationOf(printerID)
+	}
+
 	snapshot, present := a.publisher.Get(printerID)
 	if !present || snapshot == nil {
-		return indexLine{State: index.WalkIdle}
+		return indexLine{
+			State:         index.WalkIdle,
+			Generation:    generation.Generation,
+			FullPassAt:    utcOf(&generation.FullPassAt),
+			RebuildStaged: generation.Staged,
+		}
 	}
 
 	held := indexLine{
-		State:    snapshot.Walk.State,
-		Files:    len(snapshot.Files),
-		Folders:  snapshot.Folders,
-		Deferred: snapshot.Deferred,
-		Building: snapshot.Walk.State == index.WalkWalking,
+		State:         snapshot.Walk.State,
+		Files:         len(snapshot.Files),
+		Folders:       snapshot.Folders,
+		Deferred:      snapshot.Deferred,
+		Building:      snapshot.Walk.State == index.WalkWalking,
+		Generation:    generation.Generation,
+		FullPassAt:    utcOf(&generation.FullPassAt),
+		RebuildStaged: generation.Staged,
 	}
 
 	if !snapshot.CompletedAt.IsZero() {
 		at := snapshot.CompletedAt.UTC()
 		held.CompletedAt = &at
+	}
+
+	if held.FullPassAt != nil && held.FullPassAt.IsZero() {
+		held.FullPassAt = nil
 	}
 
 	return held

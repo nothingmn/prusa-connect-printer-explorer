@@ -69,6 +69,7 @@ import (
 	"github.com/prusa3d/prusa-connect/sdk/wire"
 	"github.com/prusa3d/prusa-connect/sdk/wirerpc"
 
+	"github.com/nothingmn/prusa-connect-printer-explorer/internal/bridge"
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/enrich"
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/fleet"
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/guard"
@@ -243,8 +244,10 @@ func configure(_ context.Context, sent Settings, grants wirerpc.Grants) error {
 
 // app is one start: everything a running module holds, and the one call that ends it.
 type app struct {
-	settings  Settings
-	offReason *prusalink.OffReason
+	settings Settings
+	// bridges is the five PrusaLink slots: which printer each addresses, and the four
+	// preferences an operator changes per bridge (PMC-03).
+	bridges   *bridge.Set
 	publisher *index.Publisher
 	hints     *index.Hints
 	store     *store.Store
@@ -254,7 +257,6 @@ type app struct {
 	guard     *guard.Guard
 	nonces    *nonceStore
 	events    *fleet.Subscriber
-	link      *prusalink.Client
 	access    *accessapi.Client
 
 	// changes is the dispatcher's mailbox: a subscription callback writes one value and returns,
@@ -267,6 +269,9 @@ type app struct {
 	models    []string
 	// fleetMu serialises a reconcile, so two requests cannot both start a pass for one printer.
 	fleetMu sync.Mutex
+	// prefsMu serialises a per-bridge preference change, so two presses cannot interleave a
+	// read of the slot with the write of the other.
+	prefsMu sync.Mutex
 
 	dataDir   string
 	startedAt time.Time
@@ -286,7 +291,6 @@ func start(sent Settings, grants wirerpc.Grants, reason *prusalink.OffReason) *a
 
 	next := &app{
 		settings:  sent,
-		offReason: reason,
 		publisher: index.NewPublisher(),
 		hints:     index.NewHints(),
 		dataDir:   grants.Data,
@@ -335,19 +339,28 @@ func start(sent Settings, grants wirerpc.Grants, reason *prusalink.OffReason) *a
 		Names: next.nameLists,
 	})
 
-	next.link, next.offReason = next.prusalink(reason)
+	next.bridges = next.bridgeSet(sent, reason)
 
-	next.enrich = enrich.New(next.link, next.store, next.publisher, enrich.Options{
+	next.enrich = enrich.New(nil, next.store, next.publisher, enrich.Options{
 		Logf:     logf,
 		HeadRead: sent.headRead(),
 		FullRead: sent.fullRead(),
 		DailyMB:  sent.dailyMiB(),
 		Printing: next.printing,
 		Applied:  next.walk.ApplyEnrichment,
+		// The five slots answer the read path's three questions per printer: is a bridge
+		// bound to it, what are its preferences, and has its light pass completed.
+		Client:    next.bridges.ClientFor,
+		PrefsFor:  next.bridgePrefs,
+		LightDone: next.walk.LightComplete,
 	})
 
-	if next.offReason != nil {
-		next.enrich.SetOffReason(next.offReason)
+	// A refusal on a slot is a value, and the module line says so; nothing here stops the
+	// module or the index.
+	if reason := next.bridges.OffReason(); reason != nil {
+		next.enrich.SetOffReason(reason)
+	} else {
+		next.enrich.SetOffReason(nil)
 	}
 
 	next.events = fleet.NewSubscriber(session, cursorOf(next.store), next.dispatch, fleet.Options{Logf: logf})
@@ -460,34 +473,90 @@ func (a *app) nameLists() (materials, models []string) {
 	return a.materials, a.models
 }
 
-// prusalink builds the one connection outside the server, and answers why enrichment is off.
-func (a *app) prusalink(reason *prusalink.OffReason) (*prusalink.Client, *prusalink.OffReason) {
-	if reason != nil {
-		return nil, reason
+// bridgeSet builds the five PrusaLink slots: each address sanitised, each slot bound to a
+// printer when one reports that address, and each slot's preferences restored from the
+// module's own store over the manifest's defaults (PMC-03, PMC-04, FR-126).
+//
+// A refused address is a value on its slot and nothing more: the module starts, the index is
+// served, and the other four slots read (FR-94, FR-125).
+func (a *app) bridgeSet(sent Settings, firstReason *prusalink.OffReason) *bridge.Set {
+	defaults := bridge.Defaults{
+		HeadRead: sent.headRead(),
+		FullRead: sent.fullRead(),
+		DailyMB:  sent.dailyMiB(),
 	}
 
-	if !a.settings.credentialsComplete() {
-		return nil, &prusalink.OffReason{
-			Code:     prusalink.ReasonNoAddress,
-			Sentence: "no PrusaLink address, username and password are set, so the settings inside files are not read",
+	held := bridge.New(defaults, sent.Slots(), prusalink.Options{})
+
+	if a.store != nil {
+		if stored, err := a.store.Bridges(); err != nil {
+			logf("the per-bridge preferences could not be read, so every bridge runs on the manifest's values: %v", err)
+		} else {
+			held.Restore(stored, enrich.ClampDailyMB)
 		}
 	}
 
-	client, err := prusalink.New(a.settings.PrusaLinkURL, a.settings.PrusaLinkUser, a.settings.PrusaLinkPassword,
-		prusalink.Options{})
+	for _, slot := range held.Views(nil, nil) {
+		if slot.State != bridge.StateRefused {
+			continue
+		}
 
+		logf("PrusaLink slot %d is switched off: %s", slot.Slot, slot.Status)
+	}
+
+	if firstReason != nil {
+		logf("PrusaLink is switched off: %s", firstReason.Sentence)
+	}
+
+	return held
+}
+
+// bridgePrefs answers one printer's bridge preferences as the enrichment worker reads them.
+func (a *app) bridgePrefs(printerID string) (enrich.Prefs, bool) {
+	held, ok := a.bridges.PrefsFor(printerID)
+	if !ok {
+		return enrich.Prefs{}, false
+	}
+
+	return enrich.Prefs{HeadRead: held.HeadRead, FullRead: held.FullRead, DailyMB: held.DailyMB}, true
+}
+
+// bindBridges is the address rule's second stage, run on every fleet answer and every device
+// record change: a slot binds when a printer reports its address, and a host that matched
+// nothing binds as soon as something does (PMC-04).
+func (a *app) bindBridges(reported map[string]string) {
+	visible, err := a.visiblePrinters()
 	if err != nil {
-		refused := &prusalink.OffReason{Code: prusalink.ReasonHost, Sentence: err.Error()}
-
-		var known *prusalink.OffReason
-		if errors.As(err, &known) {
-			refused = known
-		}
-
-		return nil, refused
+		logf("the printer names could not be read while binding PrusaLink addresses: %v", err)
 	}
 
-	return client, nil
+	a.bridges.Bind(reported, visible)
+
+	if reason := a.bridges.OffReason(); reason != nil {
+		a.enrich.SetOffReason(reason)
+	} else {
+		a.enrich.SetOffReason(nil)
+	}
+}
+
+// visiblePrinters answers the printers this module may index, by id and display name, which is
+// what a bridge's answer names beside the slot it is bound to.
+func (a *app) visiblePrinters() (map[string]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), fleetReadTimeout)
+	defer cancel()
+
+	seen, err := a.fleet.List(ctx, modulePrincipal)
+	if err != nil {
+		return nil, err
+	}
+
+	held := make(map[string]string, len(seen))
+
+	for _, printer := range seen {
+		held[printer.ID] = printer.Name
+	}
+
+	return held, nil
 }
 
 // reconcile asks the host which printers this module may see, applies the operator's switches and
@@ -535,9 +604,9 @@ func (a *app) reconcile() {
 		enabled = append(enabled, printer.ID)
 	}
 
-	// The address rule's second stage: the address belongs to the printer whose lan_ipv4 equals
-	// it, and every other printer has enrichment off with a reason that says so.
-	a.enrich.Bind(reported)
+	// The address rule's second stage: every slot binds to the printer whose lan_ipv4 equals
+	// its host, and a host that matches nothing says so on its own slot.
+	a.bindBridges(reported)
 
 	if err = a.walk.Sync(enabled); err != nil {
 		logf("%v", err)
@@ -558,6 +627,28 @@ func (a *app) reconcile() {
 // modulePrincipal is the empty principal: this module's own work, resolved by the host against
 // the instance's own principal.
 const modulePrincipal = ""
+
+// reportedAddresses answers every printer this module can see with the address it reports,
+// which is the map the bridge binding is decided on.
+func (a *app) reportedAddresses() map[string]string {
+	ctx, cancel := context.WithTimeout(context.Background(), fleetReadTimeout)
+	defer cancel()
+
+	seen, err := a.fleet.List(ctx, modulePrincipal)
+	if err != nil {
+		logf("the printer addresses could not be re-read while binding PrusaLink slots: %v", err)
+	}
+
+	held := make(map[string]string, len(seen))
+
+	for _, printer := range seen {
+		if printer.LANIPv4 != "" {
+			held[printer.ID] = printer.LANIPv4
+		}
+	}
+
+	return held
+}
 
 // queueEnabled re-reconciles after a switch, which is what starts or stops one printer.
 func (a *app) queueEnabled() { a.reconcile() }
@@ -641,7 +732,9 @@ func (a *app) apply(ctx context.Context, change fleet.Change) {
 		// The host binding is re-checked on every record change, because a printer that starts
 		// reporting its address is what turns the address rule from a refusal into a match.
 		if change.Record.LANIPv4 != "" {
-			a.enrich.Bind(map[string]string{change.PrinterID: change.Record.LANIPv4})
+			// One printer just started reporting its address: the slot that names it binds
+			// here, which is what turns "no printer reports this address" into a bound bridge.
+			a.bindBridges(a.reportedAddresses())
 		}
 	case fleet.JobStarted:
 		known, present := a.fleet.Record(change.PrinterID)

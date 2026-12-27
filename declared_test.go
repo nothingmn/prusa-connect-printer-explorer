@@ -64,11 +64,20 @@ func TestEveryDialIsDeclared(t *testing.T) {
 		}
 	}
 
-	// The dial site is declared: one egress entry, and it names the option the address comes from.
+	// The dial site is declared: one egress entry per slot, each naming the option that
+	// slot's address comes from. Five slots, five declarations, no sixth entry.
 	held2 := parsedManifest(t)
 
-	if len(held2.Egress) != 1 || held2.Egress[0].Option != "prusalink_url" {
-		t.Fatalf("egress is %+v, and internal/prusalink dials the prusalink_url option", held2.Egress)
+	want := []string{"prusalink_url", "prusalink2_url", "prusalink3_url", "prusalink4_url", "prusalink5_url"}
+
+	if len(held2.Egress) != len(want) {
+		t.Fatalf("egress has %d entries, want one per PrusaLink slot (%d)", len(held2.Egress), len(want))
+	}
+
+	for at, option := range want {
+		if held2.Egress[at].Option != option {
+			t.Fatalf("egress entry %d names %q, want %q", at+1, held2.Egress[at].Option, option)
+		}
 	}
 }
 

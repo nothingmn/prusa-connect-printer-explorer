@@ -79,9 +79,10 @@ func TestURLValidationMakesNoConnection(t *testing.T) {
 		{"file:///etc/passwd", ReasonScheme},
 		{"http://10.0.0.114:8080", ReasonPort},
 		{"http://user@10.0.0.114", ReasonUserinfo},
-		{"http://10.0.0.114/usb", ReasonPath},
-		{"http://10.0.0.114?x=1", ReasonPath},
+		{"http://10.0.0.114?x=1", ReasonQuery},
+		{"http://10.0.0.114#frag", ReasonFragment},
 		{"http://[::1]/", ReasonHost},
+		{"", ReasonNoAddress},
 		{base, ReasonPort},
 	} {
 		_, err := New(refused.raw, "maker", "secret", Options{Timeout: time.Second})

@@ -93,14 +93,26 @@ type Device interface {
 	History(ctx context.Context, principal, printerID string) ([]deviceapi.Job, error)
 }
 
-// Store is the part of the data directory the scheduler writes.
+// Store is the part of the data directory the scheduler writes: the live generation's
+// documents, the generation a rebuild builds beside it, and the pointer between them.
 type Store interface {
 	Read(printerID string) (index.Document, error)
 	Write(printerID string, doc index.Document) error
+	ReadAt(printerID string, generation int) (index.Document, error)
 	ReadEnrich(printerID string) (index.EnrichDocument, error)
 	ReadWalk(printerID string) (store.WalkDocument, error)
 	WriteWalk(printerID string, doc store.WalkDocument) error
+	ReadWalkAt(printerID string, generation int) (store.WalkDocument, error)
+	WriteWalkAt(printerID string, generation int, doc store.WalkDocument) error
 	PruneDocs(printerID string, live map[string]bool) (int, error)
+
+	// The generation pointer, and the build beside it.
+	Current(printerID string) (store.GenerationPointer, error)
+	Staged(printerID string) (int, bool)
+	Begin(printerID string, now time.Time) (int, error)
+	Swap(printerID string, generation int, now time.Time) (store.GenerationPointer, error)
+	PruneGenerations(printerID string) ([]int, error)
+	ReuseDocs(printerID string, from, to int, live map[string]bool) (int, error)
 }
 
 // Options is how a scheduler is built.
@@ -110,6 +122,10 @@ type Options struct {
 	// Names answers the two name lists the name parser reads. Nil parses names with no
 	// material and no model, which is a legal answer.
 	Names func() (materials, models []string)
+	// DeepDone answers whether every one of these file versions has had the read it asks
+	// for: the third condition a rebuilt generation is swapped on (PMC-07). Nil means a
+	// rebuild waits on nothing but its own walk and history.
+	DeepDone func(printerID string, versions []string) bool
 	// Now replaces the clock a test measures with.
 	Now func() time.Time
 	// Sleep replaces the wait. A test drives the loop by hand instead.
@@ -125,6 +141,7 @@ type Scheduler struct {
 	names   func() ([]string, []string)
 	now     func() time.Time
 	sleep   func(ctx context.Context, d time.Duration) bool
+	opts    Options
 
 	// work is the mailbox an event handler writes into. It is buffered and a full one
 	// drops rather than blocking: a callback that waits stalls the host's event stream.
@@ -165,13 +182,23 @@ type printerWork struct {
 	// settle, which is what lets a print's changes land without a read during the print.
 	dirty map[string]bool
 
-	// again is a folder a file event named that this pass has **already read**. Reading it a
-	// second time in the same pass adds nothing — the rows we hold came from a read newer than the
-	// announcement — and a host that announces every folder it walks itself would otherwise keep
-	// one pass open for ever: the live install reached all 341 folders and 1,248 files and still
-	// said `building` twenty minutes later, because each announcement re-queued a folder it had
-	// just read. These are read by the pass that follows.
-	again map[string]bool
+	// pass is the light pass in progress, and nil between passes. Its two sets are what
+	// decide whether the pass is finished: the folders it discovered, and the folders it has
+	// read. An announcement is queued and is never discovered, so the host's own walk
+	// announcements cannot hold a pass open (PMC-07).
+	pass *lightPass
+
+	// staged is the generation being built beside this printer's live index, and nil when no
+	// rebuild is running.
+	staged *stagedBuild
+
+	// turn alternates between the staged generation and the live one while a rebuild runs, so
+	// neither starves the other: the live index still takes its event-driven reads.
+	turn bool
+
+	// lightDone is true once one light pass has completed, which is what unlocks this
+	// printer's deep reads (PMC-05).
+	lightDone bool
 
 	// waiting is a folder whose read answered empty: it is retried after EmptyRetryAfter,
 	// up to EmptyAttempts times, and then queued for the next pass.
@@ -210,6 +237,7 @@ func New(devices Device, st Store, pub *index.Publisher, options Options) *Sched
 		names:    options.Names,
 		now:      options.Now,
 		sleep:    options.Sleep,
+		opts:     options,
 		work:     make(chan signal, 256),
 		printers: map[string]*printerWork{},
 	}
@@ -263,7 +291,18 @@ func (s *Scheduler) Sync(ids []string) error {
 		}
 	}
 
+	abandoned := make([]int, 0, len(removed))
+
 	for _, id := range removed {
+		// A printer leaving the enabled set takes any build in flight with it: a generation for a
+		// printer no page will answer for must not be swapped in behind the operator's back. The
+		// build is dropped here, with the lock this function already holds; the line is logged
+		// after it is released.
+		if work, known := s.printers[id]; known && work.staged != nil {
+			abandoned = append(abandoned, work.staged.generation)
+			work.staged = nil
+		}
+
 		delete(s.printers, id)
 	}
 
@@ -281,6 +320,10 @@ func (s *Scheduler) Sync(ids []string) error {
 
 	for _, id := range removed {
 		s.logf("printer=%s is switched off: its rows leave every grid and count at once", id)
+	}
+
+	for _, generation := range abandoned {
+		s.logf("a rebuild into generation %d was abandoned: its printer is no longer enabled", generation)
 	}
 
 	var first error
@@ -311,7 +354,6 @@ func (s *Scheduler) add(printerID string) error {
 		queue:     []string{},
 		seen:      map[string]bool{},
 		dirty:     map[string]bool{},
-		again:     map[string]bool{},
 		storage:   index.StorageMounted,
 		nextSweep: now.Add(SweepEvery),
 	}
@@ -345,6 +387,9 @@ func (s *Scheduler) add(printerID string) error {
 
 	work.doc = doc
 	work.name = doc.Printer.Name
+	// A printer whose document records a completed pass has already had its light tier
+	// published once, so a restart does not make its deep reads wait for a new walk.
+	work.lightDone = !doc.CompletedAt.IsZero()
 
 	s.mu.Lock()
 	s.printers[printerID] = work
@@ -401,17 +446,28 @@ func (s *Scheduler) Reload(printerID string) error {
 	return s.add(printerID)
 }
 
-// Queue asks for a full pass over one printer, which is what POST /reindex and a storage
-// that came back do. It answers false for a printer this scheduler does not hold.
+// Queue asks for a full rebuild of one printer, which is what POST /reindex does.
+//
+// A full pass is a generation (PMC-06): it is built beside the live index and swapped in
+// when it is complete, so the screen keeps answering from the index it already has. It
+// answers false for a printer this scheduler does not hold, and false for one whose rebuild
+// could not start yet — a printer with no mount has nothing to read a generation from.
 func (s *Scheduler) Queue(printerID string) bool {
 	s.mu.Lock()
-	_, known := s.printers[printerID]
+	work, known := s.printers[printerID]
 	s.mu.Unlock()
 
 	if !known {
 		return false
 	}
 
+	if s.beginRebuild(work) {
+		return true
+	}
+
+	// No generation could start — no mount, or one already building. The pass request is kept,
+	// because a rebuild is what the caller asked for and a printer that answers its root read a
+	// moment later can serve it.
 	s.nudge(signal{printerID: printerID, whole: true})
 
 	return true
@@ -489,6 +545,7 @@ func (s *Scheduler) SetStorage(printerID, state string) {
 			work.rooted = false
 			work.queue = queueAll(work.doc)
 			work.seen = map[string]bool{}
+			work.pass = nil
 		}
 	}
 	s.mu.Unlock()
@@ -572,10 +629,15 @@ func (s *Scheduler) Run(ctx context.Context) {
 				return
 			}
 
+			// A rebuild whose three conditions are met is swapped in even while other work is
+			// queued: a host that never stops announcing must not defer a finished generation.
+			s.settleStaged()
+
 			continue
 		}
 
-		s.finishIdlePasses()
+		s.finishCompletePasses()
+		s.settleStaged()
 
 		if !s.sleep(ctx, wait) {
 			return
@@ -583,33 +645,56 @@ func (s *Scheduler) Run(ctx context.Context) {
 	}
 }
 
-// finishIdlePasses ends any pass that has nothing left to read.
+// finishCompletePasses ends any pass whose every discovered folder has been read.
 //
-// A pass used to end only when a folder read completed with an empty queue behind it. A queue can
-// empty by other roads — the last announcement folded into the next pass, a resync, a storage event,
-// the finish of a pass that seeded the following one — and then nothing was left to complete the pass
-// with: the live instance sat at `walking` with a complete index of 1,248 files in 341 folders and no
-// work to do, while `/files` told every caller the index was still building.
-func (s *Scheduler) finishIdlePasses() {
+// It is the second way a pass can end, and it exists because the first — a completed read
+// arriving with nothing left behind it — is not the only way a pass finishes: a folder whose
+// read was deferred, the last folder of a resync, and a pass whose remaining folders were
+// drained by an earlier turn all reach completion with no read to announce it.
+func (s *Scheduler) finishCompletePasses() {
 	s.mu.Lock()
 
-	idle := make([]*printerWork, 0, len(s.printers))
+	done := make([]*printerWork, 0, len(s.printers))
 
 	for _, work := range s.printers {
-		if !work.rooted || len(work.queue) > 0 || work.waiting != nil {
+		// A pass is over when its own record says so. A printer left `walking` with no pass and
+		// nothing queued — what an older build could leave behind, and what the live instance was
+		// found in — is over too: `walking` with no work is a flag with nothing behind it.
+		if work.pass != nil && !work.pass.complete() {
 			continue
 		}
 
-		if work.doc.Walk.State == index.WalkIdle {
+		if work.pass == nil && (work.doc.Walk.State != index.WalkWalking || len(work.queue) > 0) {
 			continue
 		}
 
-		idle = append(idle, work)
+		done = append(done, work)
 	}
 	s.mu.Unlock()
 
-	for _, work := range idle {
+	for _, work := range done {
 		s.finishPass(work)
+	}
+}
+
+// settleStaged swaps in a rebuilt generation whose three conditions have all come true, or
+// reports nothing and lets it keep filling.
+func (s *Scheduler) settleStaged() {
+	s.mu.Lock()
+
+	ready := make([]*printerWork, 0, len(s.printers))
+
+	for _, work := range s.printers {
+		if work.staged != nil && !work.staged.queued() && work.staged.lightComplete && work.staged.historyDone {
+			ready = append(ready, work)
+		}
+	}
+	s.mu.Unlock()
+
+	for _, work := range ready {
+		if s.stagedReady(work) {
+			s.swapStaged(work)
+		}
 	}
 }
 
@@ -620,12 +705,17 @@ func (s *Scheduler) Tick(ctx context.Context) bool {
 
 	one, _, ok := s.take()
 	if !ok {
-		s.finishIdlePasses()
+		s.finishCompletePasses()
+		s.settleStaged()
 
 		return false
 	}
 
-	return s.execute(ctx, one)
+	done := s.execute(ctx, one)
+
+	s.settleStaged()
+
+	return done
 }
 
 // absorb moves every queued signal into the rotation.
@@ -660,7 +750,7 @@ func (s *Scheduler) apply(one signal) {
 		work.queue = queueAll(work.doc)
 		work.rooted = false
 		work.seen = map[string]bool{}
-		work.again = map[string]bool{}
+		work.pass = nil
 		work.nextSweep = s.now().Add(SweepEvery)
 	case one.folder != "":
 		if work.printing {
@@ -669,29 +759,12 @@ func (s *Scheduler) apply(one signal) {
 			return
 		}
 
-		// A pass is over when its queue is empty, so an announcement arriving then opens the next
-		// one: `seen` belongs to the pass and is cleared with it.
-		if len(work.queue) == 0 {
-			work.seen = map[string]bool{}
-		}
-
-		// A folder this pass has already read is not read twice in it. The announcement names a
-		// change the read that produced our rows is newer than, and a host that announces every
-		// folder of its own walk would otherwise keep this pass open indefinitely: the live install
-		// reached all 341 folders and 1,248 files and still said `building` twenty minutes later,
-		// because each announcement re-queued a folder it had just read. It is read by the pass that
-		// follows, which starts the moment this one ends.
-		if work.seen[one.folder] {
-			work.again[one.folder] = true
-
-			return
-		}
-
-		// An explicit signal is a request to read that folder now: it is deduped against the queue in
-		// front of it, not against everything this pass has already read.
+		// An announcement asks for one folder to be read again. It is **queued** and it is
+		// never discovered: a pass is complete when the folders it discovered have been read,
+		// so the host's own announcements — one per folder of this module's own walk — cannot
+		// hold a pass open (PMC-07).
 		if !contains(work.queue, one.folder) {
 			work.queue = append(work.queue, one.folder)
-			work.seen[one.folder] = true
 		}
 	default:
 		// A frame with no folder is the resync signal: re-read what this printer holds.
@@ -712,11 +785,13 @@ func (s *Scheduler) apply(one signal) {
 	}
 }
 
-// job is one unit of work: one folder of one printer.
+// job is one unit of work: one folder of one printer, read either into the live index or into
+// the generation being built beside it.
 type job struct {
 	printerID string
 	folder    string
 	root      bool
+	staged    bool
 }
 
 // take answers the next folder to read, how long to wait when there is none yet, and
@@ -769,6 +844,14 @@ func (s *Scheduler) take() (job, time.Duration, bool) {
 			continue
 		}
 
+		// A rebuild runs beside the live pass, one folder each turn: neither the live index's
+		// event-driven reads nor the generation's walk can starve the other.
+		if work.staged != nil {
+			if folder, ok := stagedTurnLocked(work, now); ok {
+				return job{printerID: work.id, folder: folder, staged: true}, 0, true
+			}
+		}
+
 		one, ok := nextFolder(work)
 		if !ok {
 			s.sweepIfDue(work, now)
@@ -786,16 +869,53 @@ func (s *Scheduler) take() (job, time.Duration, bool) {
 	return job{}, wait, false
 }
 
-// sweepIfDue queues a full pass for a printer whose daily sweep is due.
+// stagedTurn answers the next folder a rebuild reads, and takes the turn it was offered.
+//
+// The alternation is per printer and it is a flag rather than a queue: the live queue is
+// served on every other turn, so a folder announced during a rebuild is read while the
+// rebuild is still running, which is what "the live generation keeps serving throughout"
+// means in practice.
+func stagedTurnLocked(work *printerWork, now time.Time) (string, bool) {
+	build := work.staged
+	if build == nil {
+		return "", false
+	}
+
+	work.turn = !work.turn
+
+	if build.waiting != nil && now.Before(build.waiting.at) {
+		if !work.turn || len(build.queue) == 0 {
+			return "", false
+		}
+
+		build.waiting = nil
+	}
+
+	folder, ok := build.next()
+	if !ok {
+		return "", false
+	}
+
+	return folder, true
+}
+
+// sweepIfDue starts the nightly rebuild for a printer whose sweep is due. It is called with
+// the scheduler's lock held.
+//
+// The daily sweep is the full rebuild (PMC-06): it builds a generation and swaps it in when
+// it is complete, rather than rewriting the index a request is being answered from.
 func (s *Scheduler) sweepIfDue(work *printerWork, now time.Time) {
 	if work.nextSweep.IsZero() || now.Before(work.nextSweep) {
 		return
 	}
 
-	work.queue = queueAll(work.doc)
-	work.seen = map[string]bool{}
 	work.nextSweep = now.Add(SweepEvery)
 	work.lastSweep = now.UTC()
+
+	// The sweep's own build starts under the lock this function is called with: a second
+	// turn cannot start a second generation, and the store's small writes are the only work
+	// done while holding it.
+	s.beginRebuildLocked(work)
 }
 
 // nextFolder answers the next folder of one printer: a deferred retry first, then the
@@ -855,6 +975,14 @@ func (s *Scheduler) execute(ctx context.Context, one job) bool {
 		return false
 	}
 
+	if one.staged {
+		// A rebuild reads the same tree through the same rules; only where the result lands
+		// differs.
+		s.applyStagedFolder(work, one.folder, listing, err)
+
+		return true
+	}
+
 	if one.root {
 		s.applyRoot(ctx, work, listing, err)
 
@@ -891,11 +1019,14 @@ func (s *Scheduler) applyRoot(ctx context.Context, work *printerWork, listing de
 	work.doc.Walk = index.WalkState{State: index.WalkWalking, Last: s.now().UTC()}
 	work.queue = queuePass(work.doc, mount)
 	work.seen = map[string]bool{}
-	work.again = map[string]bool{}
 
 	for _, folder := range work.queue {
 		work.seen[folder] = true
 	}
+
+	// The pass's own record: the folders it has to read, and the folders it has read. The
+	// pass is finished when the second covers the first, whatever else is announced meanwhile.
+	work.pass = newPass(work.queue, s.now())
 
 	work.attempts = 0
 	work.backoff = 0
@@ -958,9 +1089,17 @@ func (s *Scheduler) applyFolder(ctx context.Context, work *printerWork, folder s
 	work.nextTry = time.Time{}
 	work.waiting = nil
 	work.doc.Recompute()
+
+	if work.pass != nil {
+		work.pass.done(folder)
+	}
+
 	s.completed++
 
-	passEnded := work.rooted && len(work.queue) == 0
+	// The pass is over when every folder it discovered has been read — not when its queue is
+	// empty and not when the event stream is quiet. A queue can empty and refill for ever on a
+	// host that announces its own walk, which is exactly the defect this rule replaces.
+	passEnded := work.pass != nil && work.pass.complete()
 	s.mu.Unlock()
 
 	s.publish(work, true)
@@ -985,27 +1124,10 @@ func (s *Scheduler) finishPass(work *printerWork) {
 		versions[index.VersionKey(record)] = true
 	}
 
-	// The folders a file event named while this pass was reading them are the next pass's work, and
-	// that pass starts as soon as this one returns: the announcement is honoured, and it cannot hold
-	// this pass open.
-	deferred := make([]string, 0, len(work.again))
-	for folder := range work.again {
-		deferred = append(deferred, folder)
-	}
-
-	sort.Strings(deferred)
-
-	if len(deferred) > 0 {
-		work.queue = deferred
-		work.seen = map[string]bool{}
-
-		for _, folder := range deferred {
-			work.seen[folder] = true
-		}
-
-		work.again = map[string]bool{}
-	}
-
+	// A folder announced while this pass was reading is still in `queue`, which the loop drains
+	// under the idle state: it is an incremental update and it is never part of the pass.
+	work.pass = nil
+	work.lightDone = true
 	work.doc.CompletedAt = s.now().UTC()
 	work.doc.Walk = index.WalkState{State: index.WalkIdle, Last: s.now().UTC()}
 	requests := s.requests
@@ -1115,6 +1237,10 @@ func (s *Scheduler) queueChild(work *printerWork, path string) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	// A subfolder a listing named is a folder this pass has to read, so it is discovered as
+	// well as queued: it is part of what "every discovered folder has been read" counts.
+	work.pass.discover(child)
 
 	if work.seen[child] || contains(work.queue, child) {
 		return
@@ -1269,6 +1395,12 @@ func (s *Scheduler) deferFolder(work *printerWork, folder string) {
 		}
 	} else {
 		work.waiting = &deferred{folder: folder, attempts: attempts, at: s.now().Add(EmptyRetryAfter)}
+	}
+
+	// A folder whose read was deferred is a folder this pass has finished with: the deferral is
+	// a fact about the read, never about the folder, and the pass still finishes (FR-61).
+	if done && work.pass != nil {
+		work.pass.done(folder)
 	}
 
 	// A folder whose rows this read did not replace keeps them: nothing above touched

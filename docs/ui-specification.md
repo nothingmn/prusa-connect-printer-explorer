@@ -202,6 +202,8 @@ list chooses the printer you **watch** (the live pane), the filter chooses whose
 | No printer the caller can see | `no printer available` |
 | No printer enabled for this extension | `no printer enabled for this extension` |
 | The first build failed with nothing indexed | `nothing indexed yet · the first read failed` |
+| Index complete, a rebuild being built beside it | `1,248 files · rebuilding · last full pass 2 hours ago` |
+| Index complete, no rebuild | `1,248 files · last full pass 2 hours ago` |
 
 When the index holds history rows that matched no file, one fixed second line sits under the count
 line, in the same weight: `3 recorded prints have no file on the stick` (FR-21). It is the only place
@@ -719,3 +721,97 @@ Nothing here is open. Each line is a ruling that shapes a layout, recorded in fu
 - **A two-printer filter is a comma list** (DSG-21), and the default sort's ties break on folder then path
   (DSG-29) — both stated above so a reload or a shared link reproduces exactly what was on screen (§3.7,
   §3.11).
+
+## 8. Screen 3 — Bridges (the five PrusaLink slots)
+
+The module reads the settings inside files from the printers' own web interfaces, and a farm has more
+than one printer. This screen is where the operator sees the five addresses the module holds, which
+printer each one talks to, and the four working choices per address. It is a **hash route inside the
+page** (`#/bridges`), not a second registration, and it is reachable from the Explorer's header — a
+text link reading `Bridges`, not an icon (ui §1).
+
+### 8.1 What it costs, and what it never asks for
+
+- The screen makes **one** request: `GET /bridges`. It never calls a printer, never re-reads a folder and
+  never starts a rebuild; the binding it shows is the one the module holds.
+- It never shows a password, and it never offers a field that takes one. The credential is an option the
+  operator writes in the module's settings; this screen only says `password set` or `no password`.
+- It changes four things per bridge and nothing else: **enabled**, **head read**, **whole-file gcode
+  read** and the **daily megabyte budget**. An address is changed in the settings, because a settings
+  save is a restart and an address is a different kind of decision from a switch.
+- It offers no upload, no delete, no rename, and no control over a printer's own storage (FR-45).
+
+### 8.2 Layout, top to bottom
+
+**Band 1 — the heading line.** `PrusaLink bridges` on the left; on the right, one line: `3 of 5 slots
+configured · 2 bound`. With one bound it reads `1 bound`.
+
+**Band 2 — the five rows**, one per slot, in slot order, never sorted or filtered. Each row is a
+two-line block:
+
+| Part | Content |
+| --- | --- |
+| The slot's number | `1` … `5`, as a plain number, not a badge |
+| The address | the sanitised host, or `no address` in the muted colour |
+| The credential | `password set` / `no password`; the username beside it when set |
+| The state | `bound to Hermes MK4`, `no printer reports this address`, or the refusal's own sentence |
+| The four controls | enabled, head read, full gcode read, daily budget in MiB |
+| The hint | on an empty slot only: the suggested address with a **Copy** button beside it |
+
+A refused slot draws its address struck through, the refusal sentence in the row's error line, and its
+four controls **disabled with the reason beside them** — a control that cannot be used is shown, not
+hidden, because the reason is the useful part (FR-112's rule, applied here).
+
+**Band 3 — the one line under the rows.** `Changed values are kept by this extension and apply at once;
+an address is changed in the module's settings.` It is a statement, not a control.
+
+### 8.3 The four controls
+
+- **Enabled** — a switch. Off means this bridge is not read at all: no head read, no whole-file read and
+  no preview relay. It is **disabled with its reason** for a slot with no address, and for a refused
+  address.
+- **Head read** — a switch. On by default, or off if the module's `enrich_from_prusalink` was turned off.
+  It is the `.bgcode` head read for the printers this bridge reaches.
+- **Full gcode read** — a switch, off unless the module's `enrich_gcode_full_read` was turned on. Beside
+  it, in the muted colour: `about 23 hours of the printer's time over a tree this size`. The figure is
+  the measured one, never a guess.
+- **Daily budget** — a number in MiB, 1 to 10240, defaulting to the module's
+  `enrich_gcode_daily_mb`. A value outside the range is clamped on save and the field shows the value
+  that was used.
+
+Every change is one `POST /bridges` with the slot and the changed value; the answer replaces the screen's
+state, so a refusal (a viewer, an operator without that printer, an empty slot switched on) is drawn
+from the module's own words rather than from a guess. Each control takes effect at once — no settings
+save, no restart (FR-116, FR-117).
+
+### 8.4 The prepopulate hint
+
+An empty slot shows `suggested: 10.0.0.115` with a **Copy** button. The value is the reported address of
+a visible printer that no slot already holds, chosen in printer-name order so the same install offers the
+same hint twice. Copying puts it on the clipboard and says `copied` for two seconds; it does **not**
+write the option, because the option is the operator's. With no visible printer, or with every visible
+address held, the slot draws no hint rather than an invented one (FR-118).
+
+### 8.5 States of the screen
+
+| Situation | What the screen says |
+| --- | --- |
+| No slot configured | `No PrusaLink address is set, so the settings inside files are not read.` Five empty rows, each with its hint. |
+| Every configured slot bound | no banner; the heading line carries the count |
+| One slot refused, the rest fine | the refused row carries its sentence; the heading line does not change |
+| The caller may not change the module | the four controls are disabled with `this needs the operator permission on this module`; the rows still read |
+| The caller may change the module but not a bound printer | that one row's controls are disabled with `this needs the operator permission on that printer` |
+| The fleet answer failed | `the printers could not be listed, so no address can be matched` and no row claims a binding |
+
+### 8.6 The Explorer's two new states
+
+The Explorer is unchanged in its layout, and it gains one thing in the count line: the **last full pass**
+and whether a **rebuild is being built** (band 1, ui §3.4). Both come from the `/files` index block.
+
+- `1,248 files · last full pass 2 hours ago` — the ordinary completed state.
+- `1,248 files · rebuilding · last full pass 2 hours ago` — a generation is being built beside the live
+  one. The word `rebuilding` is not a control; the rows, the counts and every filter answer from the live
+  index throughout, and nothing on the screen changes when the swap happens except that word going away.
+- While the first pass runs the existing line stands: `812 files so far · indexing`. `indexing` is now
+  driven by the pass's own rule — every folder it discovered has been read — so it is never left on
+  beside a complete count (FR-122).

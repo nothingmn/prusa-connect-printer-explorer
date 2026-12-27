@@ -43,12 +43,14 @@ type route struct {
 	handler handlerFunc
 }
 
-// table is every route, in the order a reader of openapi.json sees them: nine paths and ten
-// registrations, because /printers carries both the read and the toggle.
+// table is every route, in the order a reader of openapi.json sees them: ten paths and twelve
+// registrations, because /printers and /bridges each carry both the read and the mutation.
 func table() []route {
 	return []route{
 		{http.MethodGet, "/printers", "", listPrintersRoute},
 		{http.MethodPost, "/printers", actionOperateResource, setPrinterEnabledRoute},
+		{http.MethodGet, "/bridges", "", listBridgesRoute},
+		{http.MethodPost, "/bridges", actionOperateResource, setBridgeRoute},
 		{http.MethodGet, "/files", "", listFilesRoute},
 		{http.MethodGet, "/file", "", getFileRoute},
 		{http.MethodGet, "/live", "", getLiveRoute},

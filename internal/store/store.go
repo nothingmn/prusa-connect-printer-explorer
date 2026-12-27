@@ -213,9 +213,21 @@ func (s *Store) PrinterDir(printerID string) string {
 	return filepath.Join(s.dir, printersDir, safeName(printerID))
 }
 
-// IndexPath is printers/<id>/index.json, the walk's document.
+// IndexPath is the live generation's index document:
+// printers/<id>/gen/<n>/index.json.
 func (s *Store) IndexPath(printerID string) string {
-	return filepath.Join(s.PrinterDir(printerID), indexName)
+	return filepath.Join(s.GenerationDir(printerID, s.currentNumber(printerID)), indexName)
+}
+
+// currentNumber answers the generation a printer is being read from, and 1 for a printer
+// this build has not pointed anywhere yet.
+func (s *Store) currentNumber(printerID string) int {
+	pointer, err := s.Current(printerID)
+	if err != nil || pointer.Generation == 0 {
+		return 1
+	}
+
+	return pointer.Generation
 }
 
 // EnrichPath is printers/<id>/enrich.json, the enrichment worker's document.
@@ -223,14 +235,16 @@ func (s *Store) EnrichPath(printerID string) string {
 	return filepath.Join(s.PrinterDir(printerID), enrichName)
 }
 
-// WalkPath is printers/<id>/doc.json, the scheduler's own record.
+// WalkPath is the live generation's scheduler record:
+// printers/<id>/gen/<n>/doc.json.
 func (s *Store) WalkPath(printerID string) string {
-	return filepath.Join(s.PrinterDir(printerID), walkName)
+	return filepath.Join(s.GenerationDir(printerID, s.currentNumber(printerID)), walkName)
 }
 
-// DocPath is printers/<id>/meta/<version key>.json, one raw metadata document.
+// DocPath is the live generation's raw metadata document for one version:
+// printers/<id>/gen/<n>/meta/<version key>.json.
 func (s *Store) DocPath(printerID, versionKey string) string {
-	return filepath.Join(s.PrinterDir(printerID), metaDir, safeName(versionKey)+".json")
+	return filepath.Join(s.GenerationDir(printerID, s.currentNumber(printerID)), metaDir, safeName(versionKey)+".json")
 }
 
 // TempPath is one name inside tmp/. Callers name the file; the sweep removes it.
@@ -390,6 +404,10 @@ func (s *Store) WriteWalk(printerID string, doc WalkDocument) error {
 // WriteDoc stores one raw metadata document under the version it was read from. The
 // document carries its own printer, path and version, so a reader needs nothing but
 // the file.
+//
+// While a rebuild is staged the document is written into **both** generations: the live one
+// serves the page now, and the staged one is what the swap makes live, so a head read that
+// lands during a rebuild is visible at once and is not lost when the pointer flips (PMC-06).
 func (s *Store) WriteDoc(printerID string, raw gcode.RawDocument) error {
 	if raw.Version == "" {
 		return errors.New("store: a raw document names no version")
@@ -402,7 +420,18 @@ func (s *Store) WriteDoc(printerID string, raw gcode.RawDocument) error {
 		return fmt.Errorf("store: encode the metadata of %s: %w", raw.Path, err)
 	}
 
-	return s.writeAtomically(s.DocPath(printerID, key), body)
+	if err = s.writeAtomically(s.DocPath(printerID, key), body); err != nil {
+		return err
+	}
+
+	if staged, present := s.Staged(printerID); present {
+		path := filepath.Join(s.GenerationDir(printerID, staged), metaDir, safeName(key)+".json")
+		if err = s.writeAtomically(path, body); err != nil {
+			return fmt.Errorf("store: write %s into staged generation %d: %w", key, staged, err)
+		}
+	}
+
+	return nil
 }
 
 // ReadDoc answers one file version's raw document, and false for a version that has
@@ -438,7 +467,9 @@ func (s *Store) PruneDocs(printerID string, live map[string]bool) (int, error) {
 		return 0, ErrNoDirectory
 	}
 
-	dir := filepath.Join(s.PrinterDir(printerID), metaDir)
+	// The live generation's own metadata directory: a staged generation's documents are its
+	// business until it is swapped in.
+	dir := filepath.Join(s.GenerationDir(printerID, s.currentNumber(printerID)), metaDir)
 
 	entries, err := os.ReadDir(dir)
 	if err != nil {

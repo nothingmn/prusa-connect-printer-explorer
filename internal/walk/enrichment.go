@@ -41,6 +41,40 @@ func (s *Scheduler) ApplyEnrichment(applied enrich.Applied) {
 	record.ToolsUsed = applied.Tools
 	record.ToolChanges = applied.ToolChanges
 
+	// The document's own answers fill the fields the file name did not. A name-derived value
+	// is never replaced (FR-86): the name is what the operator reads in the grid, and a header
+	// that disagrees with it is kept in the raw document for the page to show, not silently
+	// written over the row.
+	if record.PrinterModel == nil && applied.Derived.PrinterModel != nil {
+		model := *applied.Derived.PrinterModel
+		record.PrinterModel = &model
+	}
+
+	if record.Material == nil && applied.Derived.Material != nil {
+		material := *applied.Derived.Material
+		record.Material = &material
+	}
+
+	if record.NozzleMM == nil && applied.Derived.NozzleMM != nil {
+		nozzle := *applied.Derived.NozzleMM
+		record.NozzleMM = &nozzle
+	}
+
+	if record.LayerHeightMM == nil && applied.Derived.LayerHeightMM != nil {
+		height := *applied.Derived.LayerHeightMM
+		record.LayerHeightMM = &height
+	}
+
+	if record.FilamentG == nil && applied.Derived.FilamentGrams != nil {
+		grams := *applied.Derived.FilamentGrams
+		record.FilamentG = &grams
+	}
+
+	if record.EstimatedSeconds == nil && applied.Derived.EstimatedSeconds != nil {
+		seconds := *applied.Derived.EstimatedSeconds
+		record.EstimatedSeconds = &seconds
+	}
+
 	// The raw document's name is derived from the version, and this pointer is the one field that
 	// says a document exists for it: the details page reads the document itself on demand.
 	if applied.State != index.ConfigNone {

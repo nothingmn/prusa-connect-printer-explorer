@@ -27,8 +27,8 @@ func errFrom(sentence string) error { return fmt.Errorf("%s", sentence) }
 func TestInventoryMatchesRegistrations(t *testing.T) {
 	rows := table()
 
-	if len(rows) != 10 {
-		t.Fatalf("routes = %d, want the ten registrations of §9.1", len(rows))
+	if len(rows) != 12 {
+		t.Fatalf("routes = %d, want the twelve registrations of §9.1", len(rows))
 	}
 
 	fragment, err := routesapi.ParseFragment(openAPI)
@@ -38,8 +38,8 @@ func TestInventoryMatchesRegistrations(t *testing.T) {
 
 	paths := fragment.Paths()
 
-	if len(paths) != 9 {
-		t.Fatalf("openapi.json declares %d paths, want nine: %v", len(paths), paths)
+	if len(paths) != 10 {
+		t.Fatalf("openapi.json declares %d paths, want ten: %v", len(paths), paths)
 	}
 
 	described := make(map[string]bool, len(paths))

@@ -146,8 +146,12 @@ func ReadBGCode(r io.ReaderAt, size int64) (RawDocument, error) {
 		}
 
 		// The first G-code block ends the walk, before its payload is touched: a
-		// print's payload is the print.
+		// print's payload is the print. Reaching it is what makes the metadata prefix
+		// whole, and it is recorded because a reader of a 64 KiB head has no other way
+		// to tell "the chain ended" from "the bytes ran out".
 		if blockType == blockGCode {
+			doc.SawGCode = true
+
 			break
 		}
 

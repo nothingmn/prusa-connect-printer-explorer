@@ -40,11 +40,71 @@ options:
     required: false
     default: ""
     summary: That username's PrusaLink password. It is never written to the module's own store, never logged and never shown on a page.
+  - key: prusalink2_url
+    type: url
+    required: false
+    default: ""
+    summary: A second printer's PrusaLink address, for a farm — plain http on port 80, the address Connect reports for that printer. Trimmed, lower-cased, and a leading http:// or a trailing path is dropped; https, a port other than 80 and a username in the address are refused with a reason. The Bridges screen shows this slot beside the printer it binds to.
+  - key: prusalink2_user
+    type: string
+    required: false
+    default: ""
+    summary: The username PrusaLink answers for this second address.
+  - key: prusalink2_password
+    type: secret
+    required: false
+    default: ""
+    summary: That username's password for this second address. Never stored, never logged, never shown.
+  - key: prusalink3_url
+    type: url
+    required: false
+    default: ""
+    summary: A third printer's PrusaLink address, read exactly as the second is.
+  - key: prusalink3_user
+    type: string
+    required: false
+    default: ""
+    summary: The username PrusaLink answers for this third address.
+  - key: prusalink3_password
+    type: secret
+    required: false
+    default: ""
+    summary: That username's password for this third address. Never stored, never logged, never shown.
+  - key: prusalink4_url
+    type: url
+    required: false
+    default: ""
+    summary: A fourth printer's PrusaLink address, read exactly as the second is.
+  - key: prusalink4_user
+    type: string
+    required: false
+    default: ""
+    summary: The username PrusaLink answers for this fourth address.
+  - key: prusalink4_password
+    type: secret
+    required: false
+    default: ""
+    summary: That username's password for this fourth address. Never stored, never logged, never shown.
+  - key: prusalink5_url
+    type: url
+    required: false
+    default: ""
+    summary: A fifth printer's PrusaLink address, read exactly as the second is. Five slots is the whole of the fleet one install reads files from.
+  - key: prusalink5_user
+    type: string
+    required: false
+    default: ""
+    summary: The username PrusaLink answers for this fifth address.
+  - key: prusalink5_password
+    type: secret
+    required: false
+    default: ""
+    summary: That username's password for this fifth address. Never stored, never logged, never shown.
   - key: enrich_from_prusalink
     type: bool
     required: false
     default: "true"
-    summary: Reads the start of each .bgcode file for the settings it carries — about 64 KiB a file, four minutes for a thousand files. It stops while the printer is printing, and it is the switch for the head read alone.
+    summary: Reads the start of each .bgcode file for the settings it carries — about 64 KiB a file, four minutes for a thousand files. It stops while the printer is printing, and it is the switch for the head read alone. Each bridge's own head-read switch starts from this value.
   - key: enrich_gcode_full_read
     type: bool
     required: false
@@ -72,6 +132,26 @@ egress:
     ports: [80]
     from: process
     why: Reads slicer metadata from files on the printer's own USB stick, at the PrusaLink address you type. It writes nothing to the printer and keeps no copy of a file.
+    sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 64 KiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
+  - option: prusalink2_url
+    ports: [80]
+    from: process
+    why: Reads slicer metadata from files on the second printer's own USB stick, at that printer's PrusaLink address. It writes nothing to the printer and keeps no copy of a file.
+    sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 64 KiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
+  - option: prusalink3_url
+    ports: [80]
+    from: process
+    why: Reads slicer metadata from files on the third printer's own USB stick, at that printer's PrusaLink address. It writes nothing to the printer and keeps no copy of a file.
+    sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 64 KiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
+  - option: prusalink4_url
+    ports: [80]
+    from: process
+    why: Reads slicer metadata from files on the fourth printer's own USB stick, at that printer's PrusaLink address. It writes nothing to the printer and keeps no copy of a file.
+    sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 64 KiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
+  - option: prusalink5_url
+    ports: [80]
+    from: process
+    why: Reads slicer metadata from files on the fifth printer's own USB stick, at that printer's PrusaLink address. It writes nothing to the printer and keeps no copy of a file.
     sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 64 KiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
 
 ui:

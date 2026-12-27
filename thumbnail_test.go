@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nothingmn/prusa-connect-printer-explorer/internal/bridge"
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/enrich"
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/prusalink"
 )
@@ -49,23 +50,28 @@ func (h *harness) withPrusaLink(t *testing.T, route http.Handler) *fakePrinter {
 		t.Fatalf("parse the test server's URL: %v", err)
 	}
 
-	client, err := prusalink.New("http://10.0.0.114", "maker", "secret", prusalink.Options{
-		Transport: toServer{target: target, inner: &http.Transport{}},
-	})
-	if err != nil {
-		t.Fatalf("build the PrusaLink client: %v", err)
-	}
+	// The slot's client dials the printer's own address, and its transport decides where that
+	// request lands: the test server, which is the only way to stand in for a printer without
+	// binding port 80.
+	h.app.bridges = bridge.New(
+		bridge.Defaults{HeadRead: true, FullRead: false, DailyMB: 500},
+		[]bridge.Spec{{Number: 1, URL: "http://10.0.0.114", User: "maker", Password: "secret"}},
+		prusalink.Options{Transport: toServer{target: target, inner: &http.Transport{}}},
+	)
+	h.app.bridges.Bind(map[string]string{printerA: "10.0.0.114"},
+		map[string]string{printerA: nameA, printerB: nameB})
 
-	h.app.link = client
-
-	// The worker owns the binding, because the binding is the address rule's second stage: a worker
-	// with no client binds nothing, and the route would relay for nobody.
-	h.app.enrich = enrich.New(client, h.store, h.app.publisher, enrich.Options{
-		Logf:     func(string, ...any) {},
-		HeadRead: true,
-		DailyMB:  500,
+	// The worker reads through the same bridge, because the binding is the address rule's second
+	// stage: a worker with no client binds nothing, and the route would relay for nobody.
+	h.app.enrich = enrich.New(nil, h.store, h.app.publisher, enrich.Options{
+		Logf:      func(string, ...any) {},
+		HeadRead:  true,
+		DailyMB:   500,
+		Client:    h.app.bridges.ClientFor,
+		PrefsFor:  h.app.bridgePrefs,
+		LightDone: h.app.walk.LightComplete,
 	})
-	h.app.enrich.Bind(map[string]string{printerA: "10.0.0.114"})
+	h.app.enrich.SetOffReason(nil)
 
 	return printer
 }

@@ -424,10 +424,13 @@ re-reading keeps its rows and `complete: false` empties nothing. A folder that h
 read contributes no rows and is never recorded as empty. The folder count, the progress line and the
 daily sweep all come from this table.
 
-## 11. The index documents — one per printer
+## 11. The index documents — one per printer, one generation at a time
 
-**One document per enabled printer**, in the module's data directory
-(`module-data/<name>/printers/<device id>/index.json`), written atomically through a temporary file.
+**One document per enabled printer per generation**, in the module's data directory
+(`module-data/<name>/printers/<device id>/gen/<n>/index.json`), written atomically through a temporary
+file. The generation a printer is read from is named by `printers/<device id>/current.json`, and §15
+states the whole layout: a nightly rebuild writes a new generation and swaps the pointer, so this
+document is never edited in place by a rebuild.
 They are never merged: a printer's document is replaced only by that printer's own completed reads, and
 one printer's failure never touches another's (FR-109).
 
@@ -573,3 +576,115 @@ are:
 | A typed schema over the slicer configuration | Every slicer version renames and adds keys; a schema would drop what it does not know, which is the opposite of the requirement. A map with grouped presentation loses nothing. |
 | Reading metadata from the Connect server's storages instead of the printer | That path reads files the *server* holds, not the ones on the stick. Most of this tree exists only on the stick. |
 | A PrusaLink listing as a second source of truth | No recursion, no size, no metadata block: more requests to learn less than the Connect listing already says. |
+
+## 15. Generations — the index as a build that is swapped in, not edited
+
+Each printer's index is a **generation**: a directory of its own, built end to end beside the live one
+and swapped in by one atomic write. A nightly rebuild that rewrote the live documents would answer
+every request from a half-built tree for the length of a walk, and on the reference printer a walk is
+minutes to hours (PMC-06, FR-120).
+
+```
+module-data/<name>/
+  printers/<device id>/
+    current.json                     the pointer: which generation is live
+    staging.json                     present only while a rebuild is being built
+    enrich.json                      the enrichment queue, per printer (not per generation)
+    gen/1/index.json                 generation 1: the walk's document
+    gen/1/doc.json                   generation 1: the scheduler's own record
+    gen/1/meta/<version key>.json    generation 1: one raw metadata document per read version
+    gen/2/…                          the next build, until it is swapped in
+```
+
+| File | Contents |
+| --- | --- |
+| `current.json` | `schema_version`, `generation` (the live one), `previous` (the rollback), `full_pass_at` (when the swap happened). Written atomically, which is the whole of the swap: nothing else moves. |
+| `staging.json` | `schema_version`, `generation`, `started_at`. It exists only while a build runs, so "is a rebuild staged" is a file's presence rather than a flag that can go stale. |
+| `gen/<n>/index.json` | §11's document, unchanged in shape. |
+| `gen/<n>/doc.json` | The scheduler's own record for that generation: walk state, storage and the next sweep. |
+| `gen/<n>/meta/` | §7.4's raw metadata documents, keyed by version. |
+| `enrich.json` | The enrichment queue and the completed list, **per printer**: a version that survives a rebuild is not read again, which is what makes the deep tier continuous across generations. |
+
+**What a rebuild does, in order.** It takes the next generation number (one past every generation on
+disk, so a number is never reused), creates the directory, and copies the previous generation's raw
+documents **only where the version key still exists in the new tree** — a key is the path, the size and
+the modified instant hashed, so a copied document is about exactly the bytes still on the stick. It
+walks the tree into a fresh document, takes a fresh history snapshot, and lets head reads land in it
+(the store writes a document into both generations while a build is staged, so a read that lands during
+a rebuild is visible at once and is not lost by the swap). Then it swaps.
+
+**What the live generation keeps doing.** It serves every request, and its event-driven folder reads
+still apply to it. A folder the live pass re-reads during a build is queued for the build too, and the
+build's record takes the live record's read state — `config_state`, `config_keys`, `raw_doc`, the hash
+and the tools — where the version still matches. That is the carry-over: a print's own changes, and a
+head read that finished minutes ago, survive the swap without being re-read.
+
+**Rollback and prune.** The swap names the generation it replaced as `previous`, and
+`current.json` points back at it with one write. Everything older than the live and previous
+generations is removed after the swap: two are kept because one serves and one is the way back.
+
+**Nightly completion** is three conditions and no more: the build's light walk is complete (every
+folder it discovered has been read), its history snapshot has landed, and every eligible `.bgcode`
+version in it has been head-read — read, or recorded as skipped for being larger than a whole day's
+budget. The whole-file `.gcode` read is outside the definition because it is opt-in and budgeted (FR-121,
+PMC-07).
+
+## 16. The bridge record — five PrusaLink slots
+
+A **bridge** is one PrusaLink address, its credential and the four working choices an operator changes.
+Five exist. It is not a file record and it is not a printer record: it is the module's own knowledge of
+how to reach a printer's own web interface, and it is answered as one document per slot.
+
+| Field | Where it comes from | Shown as |
+| --- | --- | --- |
+| `slot` | 1 to 5 | the row's own number |
+| `host` | the operator's `prusalinkN_url`, sanitised (§16.1) | the address, verbatim |
+| `configured` | whether a value was set at all | an empty slot draws the hint instead |
+| `user` | `prusalinkN_user` | the username |
+| `password_set` | whether `prusalinkN_password` is non-empty | `password set` / `no password` — **never the value** |
+| `state` | `empty`, `bound`, `unbound` or `refused` | the row's state mark |
+| `status` | the sentence for that state | `no printer reports this address`, or the refusal's sentence |
+| `reason` | the refusal's `code` and `sentence` when refused (§16.1) | beside the address |
+| `printer` | the printer whose reported `lan_ipv4` equals `host` | the printer's name, never a link |
+| `prefs` | `bridges.json` in the module's data directory | four controls |
+| `suggested_host` | a visible printer's reported address no slot holds | the hint, with a copy button |
+
+**The bind rule.** One address serves one printer: `host` is matched, case-insensitively after
+sanitising, against each visible printer's reported `lan_ipv4`. A match binds the slot to that printer.
+A host two slots name refuses the **later** slot with the earlier one's number in the sentence. A host
+no printer reports is `unbound` — not an error — and binds on the first device answer that names it.
+
+### 16.1 The address rule, and what is refused
+
+The value is trimmed of whitespace, one leading `http://` is stripped, a trailing slash and any path are
+dropped, the host is lower-cased, and an optional `:80` is removed. What cannot be removed without
+changing which printer was meant is refused, and each refusal has its own code:
+
+| Code | Refused because |
+| --- | --- |
+| `url-empty` | the value names nothing after trimming |
+| `url-scheme` | the scheme is anything but `http` — **https included**, because stripping it would tell the operator a TLS address works |
+| `url-port` | the port is not 80; a port is never normalised |
+| `url-userinfo` | a username is inside the URL, and the credential is its own pair of settings |
+| `url-query` | a query names a page, not a printer |
+| `url-fragment` | a fragment names nothing on a printer |
+| `url-host` | the host is neither an IPv4 literal nor a DNS-1123 host name |
+| `url-duplicate` | another slot already holds this host, and the later slot is the one refused |
+
+A dotted value that is not a quad — `10.0.0`, `10.0.0.256`, `10.0.0.0114` — is a legal DNS host name and
+is accepted as one; the bind stage is what refuses a name no printer reports, which keeps the shape rule
+to shapes and the printer rule to printers.
+
+### 16.2 The per-bridge preferences
+
+`bridges.json` at the module's data-directory root holds only what an operator changed:
+
+```json
+{"schema_version": 1, "bridges": {"1": {"enabled": true, "head_read": true, "full_read": false, "daily_mb": 500}}}
+```
+
+A slot the document does not name follows the manifest: `enrich_from_prusalink`,
+`enrich_gcode_full_read` and `enrich_gcode_daily_mb`, and enabled when the slot has a usable address. An
+empty slot, or one whose address was refused, cannot be switched on; the budget is clamped to 1 to 10240.
+The per-printer index flag of FR-108 is a different question and lives in `enabled.json` — a bridge says
+how to read a printer's files, the enabled flag says whether this extension indexes it at all.

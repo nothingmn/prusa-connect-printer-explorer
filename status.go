@@ -87,6 +87,20 @@ func (a *app) statusRow(w http.ResponseWriter, r *http.Request, printerID, name 
 		Grant:      grant,
 	}
 
+	// The generation: which build is live, when its full pass completed, and whether a rebuild
+	// is being built beside it (PMC-06).
+	if a.walk != nil {
+		generation := a.walk.GenerationOf(printerID)
+
+		row.Generation = generation.Generation
+		row.RebuildStaged = generation.Staged
+
+		if !generation.FullPassAt.IsZero() {
+			at := generation.FullPassAt.UTC()
+			row.FullPassAt = &at
+		}
+	}
+
 	if snapshot, present := a.publisher.Get(printerID); present && snapshot != nil {
 		row.Files = len(snapshot.Files)
 		row.Folders = snapshot.Folders

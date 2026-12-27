@@ -67,6 +67,11 @@ type RawDocument struct {
 	// Duplicates counts the keys written more than once, which keeps its last
 	// value.
 	Duplicates map[string]int `json:"duplicates,omitempty"`
+	// SawGCode is the .bgcode walker's own answer that it reached the first G-code
+	// block: everything before it has been read, so the metadata prefix is whole. It is
+	// the flag a head read waits for, because a parse that ran out of bytes part-way
+	// through the chain has keys too — it just does not have all of them.
+	SawGCode bool `json:"saw_gcode,omitempty"`
 	// ToolsUsed and ToolChanges exist only after a whole-file read.
 	ToolsUsed   []int `json:"tools_used,omitempty"`
 	ToolChanges *int  `json:"tool_changes,omitempty"`

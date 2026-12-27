@@ -43,6 +43,11 @@ type indexLine struct {
 	CompletedAt *time.Time `json:"completed_at"`
 	Deferred    int        `json:"deferred_folders"`
 	Building    bool       `json:"building"`
+	// Generation is which build of this printer's index is live, FullPassAt when its last full
+	// pass completed, and RebuildStaged whether a new one is being built beside it (PMC-06).
+	Generation    int        `json:"generation"`
+	FullPassAt    *time.Time `json:"full_pass_at"`
+	RebuildStaged bool       `json:"rebuild_staged"`
 }
 
 // grantLine is this module's own grant on one printer. When it is missing the row also
@@ -76,6 +81,11 @@ type gridIndex struct {
 	Unmatched   int        `json:"unmatched_history"`
 	Storage     string     `json:"storage"`
 	Connection  string     `json:"connection"`
+	// The two generation figures the count line states: which build is live, and whether a
+	// rebuild is being built beside it (PMC-06, ui §3.4).
+	Generation    int        `json:"generation"`
+	FullPassAt    *time.Time `json:"full_pass_at"`
+	RebuildStaged bool       `json:"rebuild_staged"`
 }
 
 // gridPrinter is one row of the grid's printer filter, computed over the caller's visible and
@@ -304,6 +314,9 @@ type statusPrinter struct {
 	Deferred           int        `json:"deferred_folders"`
 	LastCompletedRead  *time.Time `json:"last_completed_read"`
 	LastCompletedSweep *time.Time `json:"last_completed_sweep"`
+	Generation         int        `json:"generation"`
+	FullPassAt         *time.Time `json:"full_pass_at"`
+	RebuildStaged      bool       `json:"rebuild_staged"`
 	Enrich             enrichLine `json:"enrich"`
 	Storage            string     `json:"storage"`
 	Connection         string     `json:"connection"`

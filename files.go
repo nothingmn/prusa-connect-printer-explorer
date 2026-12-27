@@ -54,6 +54,13 @@ func listFilesRoute(w http.ResponseWriter, r *http.Request) {
 		unmatched  int
 		storage    = index.StorageMounted
 		connection = index.ConnectionConnected
+
+		// The generation figures for the count line: the newest build any printer is serving,
+		// the oldest full pass among them (so the figure reads "every printer was rebuilt at or
+		// after this"), and whether any printer has a rebuild in flight (PMC-06).
+		generation    int
+		fullPassAt    *time.Time
+		rebuildStaged bool
 	)
 
 	for _, printer := range scoped {
@@ -86,6 +93,32 @@ func listFilesRoute(w http.ResponseWriter, r *http.Request) {
 
 		if snapshot.Connection == index.ConnectionNotAnswering {
 			connection = index.ConnectionNotAnswering
+		}
+	}
+
+	for _, printer := range scoped {
+		if current.walk == nil {
+			break
+		}
+
+		held := current.walk.GenerationOf(printer.ID)
+
+		if held.Generation > generation {
+			generation = held.Generation
+		}
+
+		if held.Staged {
+			rebuildStaged = true
+		}
+
+		if held.FullPassAt.IsZero() {
+			continue
+		}
+
+		at := held.FullPassAt.UTC()
+
+		if fullPassAt == nil || at.Before(*fullPassAt) {
+			fullPassAt = &at
 		}
 	}
 
@@ -162,13 +195,17 @@ func listFilesRoute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	answer(w, http.StatusOK, filesAnswer{
-		Files:     shown,
-		Page:      page,
-		Pages:     pages,
-		PageSize:  search.PageSize,
-		Total:     len(records),
-		Matched:   len(matched),
-		Index:     gridIndex{Files: len(records), Printers: len(scoped), Building: building, CompletedAt: completed, Unmatched: unmatched, Storage: storage, Connection: connection},
+		Files:    shown,
+		Page:     page,
+		Pages:    pages,
+		PageSize: search.PageSize,
+		Total:    len(records),
+		Matched:  len(matched),
+		Index: gridIndex{
+			Files: len(records), Printers: len(scoped), Building: building, CompletedAt: completed,
+			Unmatched: unmatched, Storage: storage, Connection: connection,
+			Generation: generation, FullPassAt: fullPassAt, RebuildStaged: rebuildStaged,
+		},
 		Materials: materials,
 		Printers:  printers,
 	})

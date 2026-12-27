@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nothingmn/prusa-connect-printer-explorer/internal/bridge"
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/enrich"
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/prusalink"
 )
@@ -39,9 +40,28 @@ type Settings struct {
 	// the operator can see and has switched on.
 	Printer string `json:"printer"`
 
+	// The five PrusaLink slots (PMC-03). Slot 1 keeps the keys an existing install already
+	// carries, so the operator's saved address and credential survive the upgrade; slots 2
+	// to 5 are the four further addresses a farm needs.
 	PrusaLinkURL      string `json:"prusalink_url"`
 	PrusaLinkUser     string `json:"prusalink_user"`
 	PrusaLinkPassword string `json:"prusalink_password"`
+
+	PrusaLink2URL      string `json:"prusalink2_url"`
+	PrusaLink2User     string `json:"prusalink2_user"`
+	PrusaLink2Password string `json:"prusalink2_password"`
+
+	PrusaLink3URL      string `json:"prusalink3_url"`
+	PrusaLink3User     string `json:"prusalink3_user"`
+	PrusaLink3Password string `json:"prusalink3_password"`
+
+	PrusaLink4URL      string `json:"prusalink4_url"`
+	PrusaLink4User     string `json:"prusalink4_user"`
+	PrusaLink4Password string `json:"prusalink4_password"`
+
+	PrusaLink5URL      string `json:"prusalink5_url"`
+	PrusaLink5User     string `json:"prusalink5_user"`
+	PrusaLink5Password string `json:"prusalink5_password"`
 
 	// EnrichFromPrusaLink is the switch for the .bgcode head read alone, so the
 	// address can stay configured while the read is off.
@@ -74,6 +94,18 @@ func (s *Settings) UnmarshalJSON(data []byte) error {
 		"prusalink_url":          &s.PrusaLinkURL,
 		"prusalink_user":         &s.PrusaLinkUser,
 		"prusalink_password":     &s.PrusaLinkPassword,
+		"prusalink2_url":         &s.PrusaLink2URL,
+		"prusalink2_user":        &s.PrusaLink2User,
+		"prusalink2_password":    &s.PrusaLink2Password,
+		"prusalink3_url":         &s.PrusaLink3URL,
+		"prusalink3_user":        &s.PrusaLink3User,
+		"prusalink3_password":    &s.PrusaLink3Password,
+		"prusalink4_url":         &s.PrusaLink4URL,
+		"prusalink4_user":        &s.PrusaLink4User,
+		"prusalink4_password":    &s.PrusaLink4Password,
+		"prusalink5_url":         &s.PrusaLink5URL,
+		"prusalink5_user":        &s.PrusaLink5User,
+		"prusalink5_password":    &s.PrusaLink5Password,
 		"enrich_from_prusalink":  &s.EnrichFromPrusaLink,
 		"enrich_gcode_full_read": &s.EnrichGcodeFullRead,
 		"enrich_gcode_daily_mb":  &s.EnrichGcodeDailyMB,
@@ -119,8 +151,13 @@ func settingText(value json.RawMessage) (string, error) {
 // withDefaults trims what a person typed and fills in what they left out.
 func (s Settings) withDefaults() Settings {
 	s.Printer = strings.TrimSpace(s.Printer)
-	s.PrusaLinkURL = strings.TrimSpace(s.PrusaLinkURL)
-	s.PrusaLinkUser = strings.TrimSpace(s.PrusaLinkUser)
+
+	for _, slot := range s.slotPointers() {
+		*slot.url = strings.TrimSpace(*slot.url)
+		*slot.user = strings.TrimSpace(*slot.user)
+		*slot.password = strings.TrimSpace(*slot.password)
+	}
+
 	s.EnrichFromPrusaLink = strings.TrimSpace(s.EnrichFromPrusaLink)
 	s.EnrichGcodeFullRead = strings.TrimSpace(s.EnrichGcodeFullRead)
 	s.EnrichGcodeDailyMB = strings.TrimSpace(s.EnrichGcodeDailyMB)
@@ -140,9 +177,38 @@ func (s Settings) withDefaults() Settings {
 	return s
 }
 
-// credentialsComplete reports whether all three of the address, the username and
-// the password are set. The head read is on whenever they are and the switch is;
-// with any of the three missing, no file is read at all.
+// slotPointers answers one address, user and password triple per slot, in slot order, so the
+// five slots are trimmed and read in one place rather than fifteen.
+func (s *Settings) slotPointers() []struct{ url, user, password *string } {
+	return []struct{ url, user, password *string }{
+		{&s.PrusaLinkURL, &s.PrusaLinkUser, &s.PrusaLinkPassword},
+		{&s.PrusaLink2URL, &s.PrusaLink2User, &s.PrusaLink2Password},
+		{&s.PrusaLink3URL, &s.PrusaLink3User, &s.PrusaLink3Password},
+		{&s.PrusaLink4URL, &s.PrusaLink4User, &s.PrusaLink4Password},
+		{&s.PrusaLink5URL, &s.PrusaLink5User, &s.PrusaLink5Password},
+	}
+}
+
+// Slots answers the five slots as the bridge set builds them: slot 1 is the operator's
+// existing keys, and slots 2 to 5 are empty on an install that has never used them.
+func (s Settings) Slots() []bridge.Spec {
+	held := make([]bridge.Spec, 0, bridge.Slots)
+
+	for at, slot := range s.slotPointers() {
+		held = append(held, bridge.Spec{
+			Number:   at + 1,
+			URL:      *slot.url,
+			User:     *slot.user,
+			Password: *slot.password,
+		})
+	}
+
+	return held
+}
+
+// credentialsComplete reports whether all three of slot 1's setting, the username and
+// the password are set. It is the default a bridge starts from; each of the five slots
+// answers the same question for itself in internal/bridge.
 func (s Settings) credentialsComplete() bool {
 	return s.PrusaLinkURL != "" && s.PrusaLinkUser != "" && s.PrusaLinkPassword != ""
 }
@@ -210,9 +276,15 @@ func (s Settings) check() (Settings, *prusalink.OffReason, error) {
 	// The shape, and only the shape. An address that names no printer yet is not a
 	// refusal: the host binding is the second stage and it needs a device answer, and a
 	// good address must not be switched off at start because nothing has answered.
-	_, reason := prusalink.ValidateURL(prepared.PrusaLinkURL)
-	if reason != nil && reason.Code != prusalink.ReasonNoAddress {
-		return prepared, reason, nil
+	//
+	// Every slot is checked, and the first refusal is the reason the module line carries. A
+	// slot's own refusal is a value on that slot (PMC-04, FR-125): the four others keep
+	// working, which is the whole point of five of them.
+	for _, slot := range prepared.Slots() {
+		_, reason := prusalink.ValidateURL(slot.URL)
+		if reason != nil && reason.Code != prusalink.ReasonNoAddress {
+			return prepared, reason, nil
+		}
 	}
 
 	return prepared, nil, nil

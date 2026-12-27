@@ -93,7 +93,7 @@ func getThumbnailRoute(w http.ResponseWriter, r *http.Request) {
 	folder := folderPart(inside)
 	guessed := prusalink.ThumbnailPath(storage, folder, record.ShortName)
 
-	contentType, err := current.picture(r, guessed, storage, record.ShortName, w)
+	contentType, err := current.picture(r, printer.ID, guessed, storage, record.ShortName, w)
 	switch {
 	case err == nil:
 		current.hints.Set(index.HintKey(printer.ID, record.Version), index.HintPresent)
@@ -103,7 +103,15 @@ func getThumbnailRoute(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	case errors.Is(err, prusalink.ErrNotFound):
 		// The resolve: the printer's own name for the picture, fetched rather than guessed.
-		named, resolveErr := current.link.Resolve(r.Context(), storage, record.ShortName)
+		client, bound := current.bridges.ClientFor(printer.ID)
+		if !bound {
+			refuse(w, r, PreviewUnavailable.New(previewSentence).
+				With(fault.StringParam("printer", printer.ID)))
+
+			return
+		}
+
+		named, resolveErr := client.Resolve(r.Context(), storage, record.ShortName)
 		if resolveErr != nil {
 			refuse(w, r, PreviewUnavailable.New(previewSentence).
 				With(fault.StringParam("printer", printer.ID)))
@@ -111,7 +119,7 @@ func getThumbnailRoute(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		contentType, err = current.picture(r, named, storage, record.ShortName, w)
+		contentType, err = current.picture(r, printer.ID, named, storage, record.ShortName, w)
 		if err != nil {
 			if errors.Is(err, prusalink.ErrNotFound) {
 				current.hints.Set(index.HintKey(printer.ID, record.Version), index.HintAbsent)
@@ -144,26 +152,28 @@ func getThumbnailRoute(w http.ResponseWriter, r *http.Request) {
 const previewSentence = "the preview needs PrusaLink configured for this printer, or the operator permission on it; " +
 	"without PrusaLink the page asks the host's own device thumbnail route with your session"
 
-// previewFor reports whether the configured PrusaLink address is bound to this printer, which is
-// the whole of whether this route can relay.
+// previewFor reports whether an enabled bridge is bound to this printer, which is the whole of
+// whether this route can relay: the preview comes from the printer's own PrusaLink, and a
+// printer no bridge addresses has none to relay (PMC-03, FR-91).
 func (a *app) previewFor(printerID string) bool {
-	if a.link == nil || a.enrich == nil {
+	if a.bridges == nil || a.enrich == nil {
 		return false
 	}
 
-	return a.enrich.BoundTo(printerID)
+	return a.bridges.Bound(printerID)
 }
 
 // picture streams one thumbnail path into a buffer, so a failure can still become a named
 // refusal: the bytes are written to the response only when the printer answered.
-func (a *app) picture(r *http.Request, thumbnailPath, storage, name string, w http.ResponseWriter) (string, error) {
-	if a.link == nil {
+func (a *app) picture(r *http.Request, printerID, thumbnailPath, storage, name string, w http.ResponseWriter) (string, error) {
+	client, bound := a.bridges.ClientFor(printerID)
+	if !bound {
 		return "", prusalink.ErrOffline
 	}
 
 	held := &bufferWriter{}
 
-	contentType, err := a.link.Picture(r.Context(), thumbnailPath, held)
+	contentType, err := client.Picture(r.Context(), thumbnailPath, held)
 	if err != nil {
 		return "", err
 	}

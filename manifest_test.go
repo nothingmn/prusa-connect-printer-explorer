@@ -79,9 +79,11 @@ func TestManifestParses(t *testing.T) {
 		t.Fatalf("platforms = %v, want %v", held.Platforms, want)
 	}
 
-	// Seven options, every one optional, every default text.
-	if len(held.Options) != 7 {
-		t.Fatalf("options = %d, want the seven FR-75 names", len(held.Options))
+	// Nineteen options, every one optional, every default text: the printer set, the five
+	// PrusaLink slots' three keys each, and the three enrichment values (PMC-03, FR-75,
+	// FR-122).
+	if len(held.Options) != 19 {
+		t.Fatalf("options = %d, want the nineteen FR-75 and FR-122 names", len(held.Options))
 	}
 
 	wantedOptions := map[string]string{
@@ -89,6 +91,18 @@ func TestManifestParses(t *testing.T) {
 		"prusalink_url":          "",
 		"prusalink_user":         "",
 		"prusalink_password":     "",
+		"prusalink2_url":         "",
+		"prusalink2_user":        "",
+		"prusalink2_password":    "",
+		"prusalink3_url":         "",
+		"prusalink3_user":        "",
+		"prusalink3_password":    "",
+		"prusalink4_url":         "",
+		"prusalink4_user":        "",
+		"prusalink4_password":    "",
+		"prusalink5_url":         "",
+		"prusalink5_user":        "",
+		"prusalink5_password":    "",
 		"enrich_from_prusalink":  "true",
 		"enrich_gcode_full_read": "false",
 		"enrich_gcode_daily_mb":  "500",
@@ -97,7 +111,7 @@ func TestManifestParses(t *testing.T) {
 	for _, option := range held.Options {
 		want, expected := wantedOptions[option.Key]
 		if !expected {
-			t.Errorf("option %q is not one of FR-75's seven", option.Key)
+			t.Errorf("option %q is not one of the nineteen names this module declares", option.Key)
 		}
 
 		if option.Required {
@@ -129,21 +143,25 @@ func TestManifestParses(t *testing.T) {
 		t.Fatalf("needs.memory_mib = %d", held.Needs.MemoryMiB)
 	}
 
-	// Exactly one egress entry, the PrusaLink address, port 80, from the process.
-	if len(held.Egress) != 1 {
-		t.Fatalf("egress has %d entries, want the one", len(held.Egress))
+	// Five egress entries, one per PrusaLink slot, each port 80 and from the process (PMC-03).
+	if len(held.Egress) != 5 {
+		t.Fatalf("egress has %d entries, want one per slot", len(held.Egress))
 	}
 
-	if held.Egress[0].Option != "prusalink_url" {
-		t.Fatalf("egress names %q, want the prusalink_url option", held.Egress[0].Option)
-	}
+	wantedEgress := []string{"prusalink_url", "prusalink2_url", "prusalink3_url", "prusalink4_url", "prusalink5_url"}
 
-	if !reflect.DeepEqual(held.Egress[0].Ports, []int{80}) {
-		t.Fatalf("egress ports = %v", held.Egress[0].Ports)
-	}
+	for at, entry := range held.Egress {
+		if entry.Option != wantedEgress[at] {
+			t.Fatalf("egress entry %d names %q, want %q", at+1, entry.Option, wantedEgress[at])
+		}
 
-	if string(held.Egress[0].From) != "process" {
-		t.Fatalf("egress from = %q", held.Egress[0].From)
+		if !reflect.DeepEqual(entry.Ports, []int{80}) {
+			t.Fatalf("egress %s ports = %v", entry.Option, entry.Ports)
+		}
+
+		if string(entry.From) != "process" {
+			t.Fatalf("egress %s from = %q", entry.Option, entry.From)
+		}
 	}
 
 	// The ui block: one page, at the path the bundle registers.
@@ -191,27 +209,31 @@ func TestManifestEgressWithinCeilings(t *testing.T) {
 
 	held := parsedManifest(t)
 
-	if len(held.Egress) != 1 {
-		t.Fatalf("egress has %d entries", len(held.Egress))
+	if len(held.Egress) != 5 {
+		t.Fatalf("egress has %d entries, want one per slot", len(held.Egress))
 	}
 
-	why := []rune(held.Egress[0].Why)
-	sends := []rune(held.Egress[0].Sends)
+	// Every entry is measured, not only the first: five identical promises are five sentences a
+	// reviewer reads, and one over the ceiling refuses the install.
+	for _, entry := range held.Egress {
+		why := []rune(entry.Why)
+		sends := []rune(entry.Sends)
 
-	if len(why) > manifest.MaxEgressWhy {
-		t.Fatalf("why is %d characters, ceiling %d", len(why), manifest.MaxEgressWhy)
-	}
+		if len(why) > manifest.MaxEgressWhy {
+			t.Fatalf("%s: why is %d characters, ceiling %d", entry.Option, len(why), manifest.MaxEgressWhy)
+		}
 
-	if len(sends) > manifest.MaxEgressSends {
-		t.Fatalf("sends is %d characters, ceiling %d", len(sends), manifest.MaxEgressSends)
-	}
+		if len(sends) > manifest.MaxEgressSends {
+			t.Fatalf("%s: sends is %d characters, ceiling %d", entry.Option, len(sends), manifest.MaxEgressSends)
+		}
 
-	// The data the operator approves, named one by one: the credential, the header it
-	// travels in, the requested path, the head read with the deep read off, the whole file
-	// when it is on, the picture, and the deletion of the copy.
-	for _, wanted := range []string{"username and password", "Authorization", "path", "64 KiB", ".gcode", "preview picture", "deleted"} {
-		if !strings.Contains(string(sends), wanted) {
-			t.Errorf("sends does not name %q", wanted)
+		// The data the operator approves, named one by one: the credential, the header it
+		// travels in, the requested path, the head read with the deep read off, the whole file
+		// when it is on, the picture, and the deletion of the copy.
+		for _, wanted := range []string{"username and password", "Authorization", "path", "64 KiB", ".gcode", "preview picture", "deleted"} {
+			if !strings.Contains(string(sends), wanted) {
+				t.Errorf("%s: sends does not name %q", entry.Option, wanted)
+			}
 		}
 	}
 }

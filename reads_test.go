@@ -6,7 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nothingmn/prusa-connect-printer-explorer/internal/bridge"
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/index"
+	"github.com/nothingmn/prusa-connect-printer-explorer/internal/prusalink"
 )
 
 // TestReadsSeeCallerFleet is R8: every reading route answers the caller's own fleet, so alice sees
@@ -263,12 +265,27 @@ func TestStatusCountersPerPrinter(t *testing.T) {
 		t.Fatalf("the build line is %+v", status.Build)
 	}
 
-	if status.Totals.EnrichOn {
-		t.Errorf("enrichment is reported on, and this harness configured no PrusaLink")
+	// This harness carries one configured slot, which is the state a real install is in once an
+	// operator has written an address: enrichment is on, and there is no off line.
+	if !status.Totals.EnrichOn || status.Totals.OffReason != nil {
+		t.Fatalf("the totals are %+v, and one configured, bound slot means enrichment is on", status.Totals)
 	}
 
-	if status.Totals.OffReason == nil || *status.Totals.OffReason == "" {
-		t.Errorf("the totals carry no off reason, and every screen renders one line")
+	// With the five slots empty the module still serves, and the totals carry the one line every
+	// screen renders (FR-94).
+	empty := newHarness(t)
+
+	empty.app.bridges = bridge.New(bridge.Defaults{HeadRead: true, DailyMB: 500}, nil, prusalink.Options{})
+	empty.app.enrich.SetOffReason(empty.app.bridges.OffReason())
+
+	off := decodeInto[statusAnswer](t, empty.call(http.MethodGet, "/status", "", alice, nil))
+
+	if off.Totals.EnrichOn {
+		t.Error("enrichment is reported on, and no slot carries an address")
+	}
+
+	if off.Totals.OffReason == nil || *off.Totals.OffReason == "" {
+		t.Error("the totals carry no off reason, and every screen renders one line")
 	}
 
 	for _, row := range status.Printers {
@@ -299,7 +316,7 @@ func TestNoAddressFromRequest(t *testing.T) {
 		t.Fatal("a command was sent for a body carrying an address")
 	}
 
-	if held.app.link != nil {
-		t.Fatal("an address reached the PrusaLink client, and the only address is the option")
+	if _, bound := held.app.bridges.ClientFor(printerA); !bound {
+		t.Fatal("the harness's slot stopped being bound, and this test asserts nothing without it")
 	}
 }

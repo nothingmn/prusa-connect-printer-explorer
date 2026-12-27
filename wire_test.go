@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -21,10 +20,12 @@ import (
 	"github.com/prusa3d/prusa-connect/sdk/routesapi"
 	"github.com/prusa3d/prusa-connect/sdk/wirerpc"
 
+	"github.com/nothingmn/prusa-connect-printer-explorer/internal/bridge"
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/enrich"
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/fleet"
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/guard"
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/index"
+	"github.com/nothingmn/prusa-connect-printer-explorer/internal/prusalink"
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/store"
 	"github.com/nothingmn/prusa-connect-printer-explorer/internal/walk"
 )
@@ -373,11 +374,27 @@ func newHarness(t *testing.T) *harness {
 	held.app.loadNames()
 
 	held.app.walk = walk.New(held.app.fleet, st, held.app.publisher, walk.Options{Logf: func(string, ...any) {}})
+
+	// The one PrusaLink slot a harness carries is printer A's address, which is what the fake
+	// host reports for it. A test that needs a printer answering stands a server behind it
+	// (withPrusaLink); a test that does not gets a client that is never dialled.
+	held.app.bridges = bridge.New(
+		bridge.Defaults{HeadRead: true, FullRead: false, DailyMB: 500},
+		[]bridge.Spec{{Number: 1, URL: "http://10.0.0.114", User: "maker", Password: "secret"}},
+		prusalink.Options{},
+	)
+	held.app.bridges.Bind(map[string]string{printerA: "10.0.0.114", printerB: "10.0.0.115"},
+		map[string]string{printerA: nameA, printerB: nameB})
+
 	held.app.enrich = enrich.New(nil, st, held.app.publisher, enrich.Options{
-		Logf:     func(string, ...any) {},
-		HeadRead: true,
-		DailyMB:  500,
+		Logf:      func(string, ...any) {},
+		HeadRead:  true,
+		DailyMB:   500,
+		Client:    held.app.bridges.ClientFor,
+		PrefsFor:  held.app.bridgePrefs,
+		LightDone: held.app.walk.LightComplete,
 	})
+	held.app.enrich.SetOffReason(nil)
 
 	// The two printers' documents are written to the data directory and then loaded by the
 	// scheduler, exactly as a start does: the walk owns the document, so a harness that published a
@@ -690,9 +707,9 @@ func sha256Of(t *testing.T, path string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// fileIn answers the index document's path for one printer.
+// indexFile answers the live generation's index document for one printer.
 func (h *harness) indexFile(printerID string) string {
-	return filepath.Join(h.dir, "printers", printerID, "index.json")
+	return h.store.IndexPath(printerID)
 }
 
 // waitFor polls until the condition holds, and fails the test when it does not.
