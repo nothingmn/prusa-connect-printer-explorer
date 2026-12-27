@@ -564,6 +564,8 @@ $ docker exec prusa_connect sh -c '… grep VmRSS /proc/<module>/status'
 VmRSS: 22908 kB                       ← 22.4 MiB, against NFR-1's 48 MiB and the manifest's 64 MiB
 $ docker ps | grep prusa_connect
 prusa_connect Up 18 minutes (healthy)
+$ docker exec prusa_connect sha256sum …/bin/prusa-connect-printer-explorer_linux_amd64
+49847827e8900f69f25a8788afae11c50b9043b2f6c8b082e6abacc860532b56   ← the binary built from 1a9f10d
 $ curl -s …/grants/subject/sink:prusa-connect-printer-explorer/direct
 {"subject":"sink:prusa-connect-printer-explorer","items":[{"object":"device:07e893bb-…","relation":"operator","subject":"sink:prusa-connect-printer-explorer"}]}
 ```
