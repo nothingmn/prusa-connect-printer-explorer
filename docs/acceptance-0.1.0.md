@@ -151,7 +151,9 @@ third screen. Everything below was measured **after** that release was installed
 ### 4.1 The release, the install, and what the manifest now holds
 
 The release was built from a clean export of `HEAD` — **no tag** (§4.9) — with the bundle taken from the
-committed `ui/dist`, and the four declared platforms compiled into it:
+committed `ui/dist`, and the four declared platforms compiled into it. It was built twice: once from
+`6b1b4fd` (the UI and the Bridges screen) and once from `5194981` (that plus the fix in §4.8), the second
+because the live run found a defect the first could not have shown. The commands below are the second:
 
 ```
 $ git archive HEAD | tar -x -C /home/robchartier/work/pexp-5194981 && ln -sfn ../core .core
