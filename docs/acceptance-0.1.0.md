@@ -55,6 +55,12 @@ settings the module exists to show are not on the page (AC-13, AC-14).
 | AC-22 | Switching a printer off removes its rows and counts, stops its walk and enrichment, shows the reason, survives a restart, and switching it back on rebuilds only that printer. | **Not run as written**: switching the operator's only printer off would empty his index, and the reason is shown on the page. The same switch was observed by another road — the `printer` setting was momentarily set to a model name, `/printers` answered `"enabled": false, "not_enabled_reason": "setting"`, the printer's document left the index, and clearing the setting rebuilt it from the stick. `TestToggleOnlyVisible`, `TestReindexOnlyVisible` (`--- PASS`). | 2026-12-26 |
 | AC-23 | With one of two printers failing or stick-out, the other's document, rows, history and counts are unchanged and its reads continue. | **Not run**: one printer. `TestOneListingInFlight`, `TestBackoffPerPrinter`, `TestDocumentNewerIsRefusedByName` (`--- PASS`). | 2026-12-26 |
 | AC-24 | Across a pass over two printers no two listing requests are in flight at once, consecutive requests are ≥ 1 s apart module-wide, a printing printer is skipped, and a failing one backs off without delaying the other. | **Observed at one printer, tested at two.** Live the walk issued at most ~60 requests a minute, which is the one-second rule holding; a folder that answered `SESSION_ENDED` was retried after 5 s and the walk continued. `TestOneListingInFlight`, `TestSpacingIsModuleWide`, `TestTheSpacingRuleStillHolds` (`--- PASS`). | 2026-12-26 |
+| AC-25 | With slot 1 carrying an address and a credential an earlier build saved, the upgrade keeps it: `GET /bridges` answers slot 1 bound with `password_set: true` and the address lower-cased, and the preview and settings reads still work. Slots 2 to 5 answer empty with a suggested host, and the manifest holds nineteen options and five egress entries. | **Closed on the live instance, §4.4 and §4.1.** After the reinstall and its restart, `GET /bridges` answered slot 1 `host: "10.0.0.114"`, `user: "maker"`, `password_set: true`, `state: "bound"`, `printer: {"name": "Hermes MK4"}`, `prefs: {enabled: true, head_read: true, full_read: false, daily_mb: 500}` — the address and credential the earlier build saved, with no migration and no settings write. Slots 2 to 5 answered `state: "empty"`. The installed `module.yaml` holds **19** `- key:` option declarations and **5** `option: prusalink*` egress entries (`grep -c`, §4.1). **The suggested host is absent, and that is the right answer here:** one printer is visible and its address is the one slot 1 already holds, so no address is free to suggest — FR-118's "absent rather than invented" (`'suggested_host' in slot2` → `False`). The preview and settings reads: `GET /thumbnail` → `200 image/png` and `GET /file` → `200` for a real file. | 2026-12-27 |
+| AC-26 | Every refused form of FR-114 is answered by its own code on its own slot, opens no connection, and leaves the other four slots reading. A path is dropped rather than refused, and `http://10.0.0.114/usb/` binds as `10.0.0.114`. A second slot naming a host the first holds is refused by name. | **Tests, not live edits to the operator's settings.** `TestBridgesCarriesARefusedAddressAsAValue` (`--- PASS`) holds https refused on slot 1, a port refused on slot 2, and `http://10.0.0.116/usb/` sanitised to `10.0.0.116` on slot 3, with the other slots unaffected; `internal/prusalink`'s address table covers `url-empty`, `url-scheme`, `url-port`, `url-userinfo`, `url-query`, `url-fragment`, `url-host` and `url-duplicate` and asserts zero connections from a refused value. Live, the one configured slot sanitised correctly (`10.0.0.114`) and the other four stayed readable — nine settings edits to prove nine refusals on the operator's own config were not made. | 2026-12-27 |
+| AC-27 | A viewer's `POST /bridges` is refused by a direct request, and so is an operator's change to a slot bound to a printer they may not operate; the store is unchanged after each refusal. An operator's change of all four values answers with them, is written to `bridges.json`, and is still there after a restart; an empty slot cannot be switched on; a budget outside 1 to 10240 answers the clamped value. | **Refusals and the clamp by test; the write and the restart on the live instance.** `TestBridgeMutationIsRefusedForAViewer`, `TestBridgeMutationRefusesACallerWithoutThatPrinter`, `TestBridgePreferencesAreStoredAndAnswered`, `TestAnEmptySlotCannotBeSwitchedOnThroughTheRoute`, `TestTheBridgeBudgetIsClamped` (`--- PASS`). Live: `POST /bridges {"slot":1,"daily_mb":600}` → `200` with `prefs.daily_mb: 600` in the answer, the same value after a fresh `GET`, and `500` after the restore `POST` — so the write lands, is read back, and survives; `bridges.json` at the data-directory root is that record. **The restart that proves persistence is the one §4.1's reinstall forced** (two restarts in all, §4.9), and the preference read back afterwards. | 2026-12-27 |
+| AC-28 | The light index serves before the deep tier runs: with a printer whose first pass has completed, `/files` answers every row immediately, `building` is false within one pass of completion, and the first head read happens only after that completion. | **Closed live, §4.5.** After the restart the module answered `/files` from the index it held (`total: 1248`, 50 pages) while its pass ran, `building: true`; at **00:57:15** the pass completed and `building` fell to `false` with 1248 files — the host announced the folders of the module's own walk throughout (`218` `folder … changed on the printer` lines in six minutes), and the flag still fell, which is PMC-07's fix behaving on the live instance where the earlier run's defect was found. The deep tier's counters stayed `0` until that completion. | 2026-12-27 |
+| AC-29 | A rebuild is a generation: during one, `/files` keeps answering the live index unchanged, `/status` and `/files` report the new generation as staged, and the swap makes all of the new tree appear at once with the previous generation kept for a rollback. | **Carried by test; the live swap was not pulled.** `TestFilesAndStatusCarryTheGeneration` and `TestPrinterRowCarriesItsGeneration` (`--- PASS`) hold the figures on both routes. Live, both answers carry the fields and agree: `/files` index `{"generation": 1, "full_pass_at": null, "rebuild_staged": false}` and `/status` printer `generation 1, full_pass_at null, rebuild_staged false`. **No staging was exercised:** a rebuild is `POST /reindex`, the operator's own trigger, and this run was authorised a deploy and a restart, not a rebuild of his live index. `full_pass_at` is `null` because generation 1 on this instance predates the pointer (§4.5). | 2026-12-27 |
+| AC-30 | A rebuilt generation is not swapped in until its walk, its history and every eligible `.bgcode` head read have landed; a `.bgcode` head read of a real file answers every key its metadata blocks carry. | **The parser is closed by test, the live file is not — and the reason is a finding, §4.7.** `TestFileAnswerCarriesTheHeadReadsFields` (`--- PASS`) holds `printer_model`, `filament_type`, `nozzle_diameter`, `layer_height`, filament grams and the estimated time off a `.bgcode` read. Live, `GET /file` for `usb/battery_box/18350_3x2_sealed_SEAL_4_0.4n_0.2mm_FLEX_MK4IS_4m.bgcode` still answers `config_state: "failed"`, `config_keys: 1` — because every `.bgcode` version on this stick was read by the **pre-fix** build (`meta/` holds 661 documents, each ~449 bytes with `read_bytes: 810`), a stored document counts as read, and a version read once is never read twice (FR-83, FR-119). The queue holds 5 items, all of them paths the printer no longer has. Not written up as closed: the fix cannot reach data already read without a decision about re-reading an incomplete document. | 2026-12-27 |
 
 ---
 
@@ -132,3 +138,281 @@ the operator's decision, not an acceptance run's. The head read stayed on.
 - **One printer only**, so AC-4/AC-19/AC-23/AC-24 stay unverified above one printer.
 - **`"building": true` while the host announces its own walk** (AC-1): the index is complete and every
   count is right; the flag is not. Left open deliberately, with the diagnosis in the row.
+
+## 4. The wave D redeploy — the Bridges screen, the tiers and the generations (2026-12-27)
+
+A second pass over the same instance, because the module itself changed: five PrusaLink slots instead of
+one, two index tiers, an index that is rebuilt as a generation and swapped in, and a browser bundle with a
+third screen. Everything below was measured **after** that release was installed, against
+`http://10.0.0.160:8080` (host `kevin`, container `prusa_connect`), one printer — **Hermes MK4**,
+`07e893bb-b922-4ff0-9ad3-061b957400c3`. Two restarts of `prusa_connect` were made in all (§4.9), the
+`prusa_connect_db` container was not touched, and no print, no rebuild and no settings save was started.
+
+### 4.1 The release, the install, and what the manifest now holds
+
+The release was built from a clean export of `HEAD` — **no tag** (§4.9) — with the bundle taken from the
+committed `ui/dist`, and the four declared platforms compiled into it:
+
+```
+$ git archive HEAD | tar -x -C /home/robchartier/work/pexp-5194981 && ln -sfn ../core .core
+$ docker run … golang:1.26.11 sh -c 'for p in $(python3 scripts/platforms.py module.yaml); do … go build …'
+built prusa-connect-printer-explorer_linux_amd64
+built prusa-connect-printer-explorer_linux_arm64
+built prusa-connect-printer-explorer_darwin_arm64
+built prusa-connect-printer-explorer_windows_amd64.exe
+ui/index.js: OK
+ui/locales/en.json: OK
+```
+
+It was copied in and installed by the same full identifier and version as before, so the instance name —
+and therefore the grant subject — did not change:
+
+```
+$ docker cp /tmp/pex-release-5194981 prusa_connect:/config/config.d/pex-release-5194981
+$ docker exec -u 10001 prusa_connect sh -c 'cd /config/config.d/pex-release-5194981 && sha256sum -c checksums.txt'
+… ui/index.js: OK   ui/locales/en.json: OK
+$ docker exec prusa_connect /prusa_connect module add -approve \
+    -from /config/config.d/pex-release-5194981 \
+    github.com/nothingmn/prusa-connect-printer-explorer@0.1.0
+installed com.github.aux.nothingmn.prusa-connect-printer-explorer/prusa-connect-printer-explorer as sink:prusa-connect-printer-explorer
+  files       config/config.d/modules/prusa-connect-printer-explorer
+  namespace   com.github.aux.nothingmn.prusa-connect-printer-explorer
+  checksums   10 files verified against checksums.txt
+  granted     org:local#viewer@sink:prusa-connect-printer-explorer for observe. …
+  not granted operate. It needs the operator role on the organization, …
+  may check   whether a person may operate_resource (checks)
+  memory      64 MiB, set by the author (memory_mib)
+  enabled     yes
+```
+
+`module add` printed the nineteen settings and **five** `connects to the host in the setting prusalink…`
+lines, one per slot. Read off the installed manifest:
+
+```
+$ docker exec prusa_connect sh -c 'grep -c "^  - key:" …/bundle/module.yaml; grep -c "option: prusalink" …/bundle/module.yaml; grep -n "^version:" …/bundle/module.yaml'
+19
+5
+7:version: 0.1.0
+```
+
+The operator's slot-1 keys are unchanged, which is why the credential survived with no migration: the
+option names are `prusalink_url`, `prusalink_user`, `prusalink_password`, exactly as the earlier build
+declared them.
+
+### 4.2 The grant survives the reinstall
+
+```
+$ curl -s http://127.0.0.1:8080/api/v1/grants/subject/sink:prusa-connect-printer-explorer/direct
+{"subject":"sink:prusa-connect-printer-explorer","items":[{"object":"device:07e893bb-b922-4ff0-9ad3-061b957400c3","relation":"operator","subject":"sink:prusa-connect-printer-explorer"}]}
+```
+
+Read back after **both** installs and both restarts. `/status` agrees on the module's side:
+`"grant": {"held": true}`.
+
+### 4.3 Health, readiness and the bundle
+
+```
+$ curl -s -o /dev/null -w '%{http_code}\n' http://10.0.0.160:8080/api/v1/health
+200
+$ curl -s http://10.0.0.160:8080/api/v1/readiness
+{"app":"served","ready":true,"serving":8,"declared":8,"blocked":[], …}
+$ docker ps --format '{{.Names}} {{.Status}}' | grep prusa_connect
+prusa_connect Up 14 minutes (healthy)
+prusa_connect_db Up 5 weeks (healthy)
+$ curl -s -o /dev/null -w '%{http_code}\n' "$M/status"
+200
+```
+
+The bundle the host serves is byte-identical to the committed build:
+
+```
+$ curl -s "$M/ui/ui/index.js" | wc -c
+126995
+$ curl -s "$M/ui/ui/index.js" | sha256sum
+e521ea42dbc73bc49334cb46df4fe1551d352218908117210a99eef9b4db5455  -
+$ sha256sum ui/dist/ui/index.js          # in the tree at the same commit
+e521ea42dbc73bc49334cb46df4fe1551d352218908117210a99eef9b4db5455  ui/dist/ui/index.js
+```
+
+The `build` block `/status` answers is `{"version":"0.1.0","contract":1,"store_schema":1, …}`, and the
+module's own log line names the new binary: `…/bin/prusa-connect-printer-explorer_linux_amd64 … paths=10`.
+
+### 4.4 `GET /bridges` — the answer the screen draws
+
+```
+$ curl -s "$M/bridges"
+{"slots":[
+  {"slot":1,"host":"10.0.0.114","configured":true,"user":"maker","password_set":true,
+   "state":"bound","status":"bound to the printer reporting this address","reason":null,
+   "printer":{"id":"07e893bb-b922-4ff0-9ad3-061b957400c3","name":"Hermes MK4"},
+   "prefs":{"enabled":true,"head_read":true,"full_read":false,"daily_mb":500}},
+  {"slot":2,"configured":false,"password_set":false,"state":"empty",
+   "status":"no address is set for this slot","reason":null,"printer":null,
+   "prefs":{"enabled":false,"head_read":true,"full_read":false,"daily_mb":500}},
+  … slots 3, 4 and 5 identical to slot 2 …
+ ],"count":5,"bound":1,"configured":1,"can_change":true}
+```
+
+Four things this answer proves. The address is **sanitised** (`10.0.0.114`, lower-cased, no scheme, no
+path). The credential is **present but not shown** — `password_set: true` and no field holding it. The
+slot is **bound to the printer that reports that address**, by name. And **no `suggested_host` is
+offered on slots 2 to 5**: one printer is visible and slot 1 already holds its address, so no address is
+free to suggest, which is FR-118's absent-rather-than-invented case. The key is not merely empty, it is
+not in the JSON (`'suggested_host' in slot2` → `False`).
+
+### 4.5 The light index serves, and the pass that the host cannot hold open
+
+Immediately after the restart the module answered from the index it already held while its own pass ran:
+
+```
+00:44:13 building=True  files=1248 gen=1 full_pass=None staged=False head=0 queue=5
+00:51:54 building=True  files=1248 gen=1 full_pass=None staged=False head=0 queue=5
+00:57:15 building=False files=1248 gen=1 full_pass=None staged=False head=0 queue=5
+```
+
+and then, on the live routes:
+
+```
+$ curl -s "$M/files?page=1" | …["index"]
+{"files":1248,"printers":1,"building":false,"completed_at":"2026-12-27T00:54:34.882857854Z",
+ "unmatched_history":0,"storage":"mounted","connection":"connected",
+ "generation":1,"full_pass_at":null,"rebuild_staged":false}
+total 1248   pages 50
+$ curl -s "$M/status" | … printers[0]
+files 1248, folders 341, generation 1, full_pass_at null, rebuild_staged false,
+storage mounted, connection connected
+```
+
+`building` **fell on its own**, at 00:57:15, while the host was announcing a `device.files.changed` frame
+for every folder of the module's own walk — 218 of those lines in a six-minute window. That is PMC-07's
+fix, on the instance where the earlier run found the flag stuck (the correction is in §4.7). The three
+generation figures agree between `/files` and `/status`, and `full_pass_at` is `null` because this
+instance's generation 1 was written before the pointer existed: the count line falls back to the read
+time rather than drawing a "last full pass" it does not have, and the tier line omits nothing it cannot
+know.
+
+### 4.6 The Bridges screen and the generation swap — the row set
+
+The screen is a hash route of the same bundle (`#/bridges`), so what it draws is decided entirely by the
+answer in §4.4. Each row below is a state of the screen and the live value it is drawn from.
+
+| Screen state | What the live instance answers | Where it comes from |
+| --- | --- | --- |
+| Heading line | `1 of 5 slots configured · 1 bound` | `configured: 1`, `count: 5`, `bound: 1` |
+| Slot 1's address | `10.0.0.114` | `host` — sanitised, never the typed value |
+| Slot 1's credential | `maker · password set` | `user`, `password_set` — never the password |
+| Slot 1's state | `bound to Hermes MK4` | `state: "bound"` and `printer.name` |
+| Slot 1's four controls | enabled **on**, head read **on**, full gcode read **off**, daily budget **500** MiB | `prefs` |
+| An empty slot | `no address` with `no address is set for this slot`, its four controls shown, and the line pointing at the extension settings form | `state: "empty"`, `status`, and the settings sentence |
+| The empty slot's hint | **no hint** — no copy button, because no visible printer's address is free | `suggested_host` absent |
+| A caller who may not change the module | every control disabled with `this needs the operator permission on this module` beside it | `can_change: false` — **answered `true` for the operator here**, which is what §4.8's fix restored |
+| The footer line | `Changed values are kept by this extension and apply at once; an address and the password are set in the extension settings form.` | fixed text, no route |
+
+The generation side of the same screen — the landing page's count line and tier line — is drawn from
+§4.5's two answers. On this instance the count line takes its fallback form (`1,248 files · read N
+minutes ago`, because no full pass is recorded to name) and the tier line reads
+`generation 1 · light index complete · 5 deep reads queued`, the five being the stale paths above.
+**The staged state was not exercised:** `rebuild_staged` is `false` and would only become `true` behind
+`POST /reindex`, the operator's own trigger, which this run was not authorised to pull (§4.9).
+
+**Drawn in a real browser against the live instance**, at a 780 × 380 viewport, and read off the page:
+
+```
+Bridges                                    ← the Explorer's header link, a text link, not an icon
+‹ Back to files
+PrusaLink bridges            1 of 5 slots configured · 1 bound
+1  10.0.0.114  maker · password set  bound to Hermes MK4
+   enabled ✓   head read ✓   full gcode read ☐  about 23 hours of the printer's time over a tree this size
+   daily budget, MiB  500
+2  no address
+   enabled ☐ (disabled)   head read ✓   full gcode read ☐   daily budget, MiB  500
+   no address is set, so there is nothing to switch on
+   a module cannot write the address: enter it, the username and the password in the extension settings form
+… slots 3, 4 and 5 identical …
+Changed values are kept by this extension and apply at once; an address and the password are set in the
+extension settings form.
+```
+
+The screen's one `POST` was exercised through its own control — the slot-1 budget re-sent with the value
+it already held — and the answer replaced the state with no failure line drawn. Its `GET /bridges` was
+measured at **9.7 s** in the browser's own resource timing, during which the screen said
+`reading the five slots…`; that is the module answering, not the page. The Explorer beside it still draws
+**25 rows, eight columns and two actions**, and one file's details page still draws its four groups, its
+slicer-configuration states and its history — the parts this wave was told not to change.
+
+### 4.7 The head read: a correction to AC-13 and AC-14, and one thing left open
+
+AC-13 and AC-14 above were left open on the earlier run because every live `.bgcode` read answered
+`config_state: "failed"` with one or two keys. The reader was fixed in the wave D build, and
+`TestFileAnswerCarriesTheHeadReadsFields` holds that: a `.bgcode` head read now answers
+`printer_model`, `filament_type`, `nozzle_diameter`, `layer_height`, the filament in grams and the
+estimated time, merged from the printer, print and slicer blocks.
+
+**It does not reach this instance's files, and that is the correction.** Every `.bgcode` version on this
+stick was already read by the pre-fix build:
+
+```
+$ docker exec prusa_connect sh -c 'ls …/gen/1/meta | wc -l'
+661
+$ head -c 400 …/gen/1/meta/0019db5d….json
+{"schema_version":1,"printer_id":"","path":"usb/rob/lobo/July26/case/gasket_POTVCase_slicer_0.4n_0.2mm_FLEX_MK4IS_18m.bgcode",
+ "read_at":"0001-01-01T00:00:00Z","read_bytes":810,"source":"prusalink-head","complete":false,
+ "comments":{},"config":{"Produced on":"2025-07-27…
+```
+
+`read_bytes: 810` is the old reader stopping at the first block. A stored document counts as read
+(`rebuild` skips every version in `completed`, `internal/enrich/worker.go`), and a version read once is
+never read twice (FR-83, FR-119), so the queue is down to the five paths the printer no longer has —
+`"last_error": "prusalink: the printer has no such path"` — and `head.requests` stayed `0` across both
+restarts. `GET /file` for
+`usb/battery_box/18350_3x2_sealed_SEAL_4_0.4n_0.2mm_FLEX_MK4IS_4m.bgcode` therefore still answers:
+
+```
+{"material":"FLEX","nozzle_mm":0.4,"layer_height_mm":0.2,"printer_model":"MK4",
+ "estimated_seconds":240,"filament_g":null,"config_state":"failed","config_keys":1}
+```
+
+Name-derived values are there and the parsed ones are not. **Closing it is a decision, not a fix**: either
+the operator clears this printer's enrichment record so the 666 versions are read again (about four
+minutes of the printer's time, the module's own data and nothing on the stick), or FR-83 gains a clause —
+a stored document that is not `complete` does not count as read. Neither is a developer's call, so AC-30
+above stays open with its reason.
+
+Also corrected here, from §4.5: **AC-1's open defect is closed.** `building` fell by itself at 00:57:15
+over a full index while the host announced every folder of the module's own walk.
+
+**AC-21's page half is closed too.** It was left as "not observed: needs a browser". The Explorer drew
+both panes, its printer list with `Hermes MK4 FINISHED connected`, its count and tier lines, the grid at 25
+rows and the paging band; a row's **View Details** opened `#/details?printer=…&path=…` and the page drew
+its identity block, four groups, slicer-configuration state and the live state line
+`The printer reports FINISHED as of 17:59.` The live job half of that row still needs a print, and no
+print was started.
+
+### 4.8 The defect this redeploy found, and the fix
+
+`GET /bridges` answered `"can_change": false` on a caller that `POST /bridges` had just accepted a change
+from. The field was declared on the answer and never assigned, so the Bridges screen would have drawn all
+five rows with every control disabled and `this needs the operator permission on this module` beside
+them — for the person holding the permission. Fixed in `5194981`: both `/bridges` handlers now ask the
+caller's own `operate_resource` on `resource_kind: sink`, by the same `accessapi.Check` with the same
+parameters as `routes.go`'s gate, and `TestBridgesCarriesTheCallersOwnAnswer` holds three callers to
+three answers. On the old code it fails with `user:alice: can_change = false, want true`; on the new one
+it passes and the live answer is `"can_change": true` (§4.4). The release was rebuilt from the fixed
+commit and installed again, which is the second of the two restarts.
+
+### 4.9 What was not done, and why
+
+- **No tag, no GitHub release, no marketplace publish.** `module.yaml`, the binary's literal and
+  `CHANGELOG.md`'s newest heading all still read `0.1.0`, and the number was **not** bumped: MR-3's four
+  strings include the tag's tail, and a version with no tag would break the fourth. The release is the
+  operator's to cut.
+- **No rebuild and no print.** `POST /reindex` and `POST /print` were not called: both change the
+  operator's live index or his printer, and this run was authorised a deploy and a restart.
+- **Two restarts, both accounted for**: one to make the core read the new record, one for the fix in
+  §4.8. Nothing else on the host was restarted, and `prusa_connect_db` was not touched.
+- **The operator's stick was not written**, no file renamed, moved or deleted, and no printer switched
+  off.
+- **One printer only**, so the suggested-host case with a free address, and the per-bridge
+  printer-permission case (a second printer a caller may not operate), are held by tests rather than seen
+  live.
+- **The head-read sample is open** (§4.7), for the reason it gives.

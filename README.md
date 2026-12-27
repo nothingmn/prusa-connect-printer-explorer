@@ -13,6 +13,17 @@ offers download, delete, rename, move, upload or copy.
 It indexes **every printer you can see that is switched on**, one folder at a time, one request a
 second, and joins the server's print history to the files by the printer's own short names.
 
+The index is built in **two tiers**. The **light** index — the folder walk, the print history and what
+each file's name encodes — publishes as soon as a pass completes, and every count, filter and page is
+answered from it. The **deep** tier then reads the metadata from *inside* files: the start of each
+`.bgcode` by default, the end of a `.gcode` only when that slot's whole-file read is switched on. The
+landing page states both in one line: which generation is live, whether the light index is complete,
+and how many deep reads have happened with how many are queued.
+
+A full rebuild is a **generation**: the new tree is built beside the live one and swapped in by a single
+pointer write, so a nightly sweep never answers a page from a half-built index. The count line says
+`rebuilding` while a generation is being built and keeps serving the live one throughout.
+
 ## Before you start: the grant, once per printer
 
 Reading a printer's folders takes the **operate** class, and an install records it and **withholds**
@@ -41,20 +52,47 @@ A reinstall of the same module keeps a direct device grant; only removing the mo
 a fix does not cost you the grant twice. **A release that changes `checks:` or `egress:` has to be
 re-added rather than restarted**, because an in-place upgrade keeps the declaration you approved.
 
-## Settings — seven, every one optional
+## Settings — nineteen, every one optional
+
+Five of the settings groups are the five PrusaLink slots. The first keeps the keys an existing install
+already carries, so a saved address and credential survive the upgrade; the rest are numbered.
 
 | Key | What it does |
 | --- | --- |
 | `printer` | The one printer to index, by device id, or empty for every printer you can see. |
-| `prusalink_url` | That printer's PrusaLink address: plain http, port 80, `http://10.0.0.114`. |
-| `prusalink_user`, `prusalink_password` | Its Digest credentials. The password is never stored, logged or shown. |
+| `prusalink_url` | That printer's PrusaLink address: plain http, port 80, `http://10.0.0.114`. A pasted `http://10.0.0.114/usb/` is trimmed to the host; https, another port, a username inside the URL, a query and a fragment are each refused by name and only that slot stops. |
+| `prusalink_user`, `prusalink_password` | Its Digest credentials. The password is never stored, logged or shown: the Bridges screen says `password set` or `no password` and nothing more. |
+| `prusalink2_url` … `prusalink5_url` | Slots 2 to 5, the same rule each: one address, one printer. |
+| `prusalink2_user`, `prusalink2_password` … `prusalink5_user`, `prusalink5_password` | Their credentials. |
 | `enrich_from_prusalink` | `true` by default: read the start of each `.bgcode` for its settings (~64 KiB, ~0.35 s a file). |
 | `enrich_gcode_full_read` | `false` by default: download each `.gcode` once to read the settings at its end. |
 | `enrich_gcode_daily_mb` | The full read's budget per printer per day, 1 to 10240, clamped and logged. |
 
+Nineteen options in all: `printer`, three keys for each of the five slots, and the three enrichment
+values. The manifest declares **five** egress entries, one per slot's `_url` option, so an install is
+approving five addresses rather than one declaration stretched over five dial sites.
+
+**An address binds to the printer that reports it.** The module matches each slot's host against the
+address Connect reports for each printer and binds the two; a host no visible printer reports reads
+`no printer reports this address` and binds the moment one does; a host two slots name refuses the
+later slot and the earlier one keeps it.
+
 PrusaLink is optional and one address serves one printer: with it set you get the settings inside
 files and the preview picture; without it you get names, dates and print history, and the page says so
 on each file rather than pretending.
+
+## The Bridges screen — five slots, four choices each
+
+`#/bridges`, reachable from the `Bridges` link on the landing page, shows the five addresses the
+module holds: the sanitised host, the username, whether a password is set, which printer each address
+is bound to, and four working choices per address — **enabled**, **head read**, **whole-file gcode
+read** and the **daily megabyte budget**. They are saved in the module's own store and apply at once,
+with no settings save and no restart.
+
+An address, a username and a password are **not** changed from that screen: a module cannot write its
+own settings, so those three live in the extension's settings form, and the screen says so beside every
+empty slot. An empty slot shows the address of a visible printer no slot holds yet, with a copy button
+— a hint to paste into the settings, never a write.
 
 **The full read is off by default for a reason.** On the measured tree it is 571 `.gcode` files,
 10.04 GiB, about 23.4 hours of the printer's own time at ~128 KB/s, so it runs in the background under
@@ -105,27 +143,34 @@ enabled     yes
 | --- | --- | --- |
 | First index of the reference tree | 341 folders, 1,248 files, ~9 min at one request a second | the index line and `/status` |
 | `device.files` per folder | median 0.38 s, worst 1.35 s; 19.5 % answered from the server's cache at ~6 ms | this table |
-| Head read (`.bgcode`) | 666 files, 43.6 MB, ~4 min, ~0.35 s a file | `enrich_from_prusalink`'s summary |
-| Full read (`.gcode`) | 571 files, 10.04 GiB, ~23.4 h of printer time, ~22 days at 500 MB/day | `enrich_gcode_full_read`'s summary |
+| A nightly rebuild | a second generation built beside the live one, served from the live one until the swap; two generations on disk, everything older pruned | the count line's `rebuilding`, `/status` |
+| Head read (`.bgcode`) | 666 files, 43.6 MB, ~4 min, ~0.35 s a file | `enrich_from_prusalink`'s summary, the tier line |
+| Full read (`.gcode`) | 571 files, 10.04 GiB, ~23.4 h of printer time, ~22 days at 500 MB/day | `enrich_gcode_full_read`'s summary, the Bridges screen |
 | The largest file | 690.8 MiB: ~90 min of the one temporary slot, 1.4 days of budget | the file's own page |
+| A bridge's daily budget | 1 to 10240 MiB per slot per day, clamped on save, shared by the whole-file read | the Bridges screen |
 | Memory | 64 MiB declared; **26.0 MiB resident measured** at one printer and 1,248 files | NFR-1, §6.4 |
-| Disk | under 1 MB of index per printer; one raw document of 200–400 keys per read version | NFR-13 |
+| Disk | under 1 MB of index per printer per generation; one raw document of 200–400 keys per read version | NFR-13 |
 | Temporary space | one file at a time, deleted immediately, refused unless 2× its size is free | NFR-14 |
 
 ## What it stores, and where
 
 In the one writable directory the module's `needs.data` grant names:
 
-- `printers/<device id>/index.json` — that printer's files, folders, walk state and deduped print
-  history, one document per printer, each with its own schema version;
+- `printers/<device id>/current.json` — the pointer that names the live generation, written atomically;
+  the swap is that one write and nothing else moves;
+- `printers/<device id>/staging.json` — present only while a rebuild is being built;
+- `printers/<device id>/gen/<n>/index.json` — that generation's files, folders, walk state and deduped
+  print history, one document per printer, each with its own schema version;
+- `printers/<device id>/gen/<n>/doc.json` — the scheduler's own record: its walk state and the next
+  daily sweep, kept apart so publishing a folder rewrites the index and not this;
+- `printers/<device id>/gen/<n>/meta/<version key>.json` — one raw metadata document per file version
+  that has been read, loaded on demand and never resident;
 - `printers/<device id>/enrich.json` — the deep-read queue, the day's spend and the versions already
-  read, written by the enrichment worker alone;
-- `printers/<device id>/doc.json` — the scheduler's own record: its walk state and the next daily
-  sweep, kept apart so publishing a folder rewrites the index and not this;
+  read, **per printer and not per generation**, so a version read once is never read again;
+- `bridges.json` — the four per-bridge choices an operator changed from the Bridges screen, and nothing
+  else: an address and a credential are settings, not stored data;
 - `cursor.json` — where the host's event stream resumes from, so a restart resumes rather than
   replaying a day of frames;
-- `printers/<device id>/meta/<version key>.json` — one raw metadata document per file version that has
-  been read, loaded on demand and never resident;
 - `enabled.json`, `materials.json`, `printer-models.json` — which printers you switched on, and the two
   name lists the reader matches against.
 
@@ -137,7 +182,11 @@ metadata has been extracted, and a copy left behind by an interruption is remove
 
 - No download, delete, rename, move, upload or copy — no button, no route, no keyboard shortcut.
 - No pause, stop, resume, tune or send-g-code. One print start is the only command.
-- No connection anywhere except the one PrusaLink address you type, on port 80.
+- No connection anywhere except the five PrusaLink addresses you type, on port 80, and only to a slot
+  that is switched on.
+- No write to its own settings: an address, a username and a password are yours to type in the settings
+  form, which is why the Bridges screen offers the four working choices and the password only as
+  `password set`.
 - No telemetry, no update check, no marketplace call at runtime.
 - No stored image bytes: the preview is relayed from the printer for the in-flight response and
   nothing of it is kept.
@@ -192,7 +241,7 @@ compile error is a red minute rather than a red release. The bundle is built in 
 
 ## Docs
 
-`docs/`: `product-requirements.md` (what it must do), `ui-specification.md` (the two screens),
+`docs/`: `product-requirements.md` (what it must do), `ui-specification.md` (the three screens),
 `data-model.md` (every field and where it comes from), `decisions.md` (every ruling behind them),
 `technical-design.md` (the repository, the packages, the routes, the readers, the tests and the gates),
 `acceptance-0.1.0.md` (the acceptance run, with the command and output beside each criterion) and

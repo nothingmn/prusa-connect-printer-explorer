@@ -22,12 +22,40 @@ acceptance run, and the tag is the operator's to make.
 
 - `module.yaml`, `openapi.json` and the Go process: the module installs as a
   `sink`, asks for `observe` and `operate`, for the `operate_resource` check, for a
-  data directory and 64 MiB, and declares one egress entry — the optional PrusaLink
-  address on port 80.
-- The seven settings: `printer`, `prusalink_url`, `prusalink_user`,
-  `prusalink_password`, `enrich_from_prusalink`, `enrich_gcode_full_read` and
-  `enrich_gcode_daily_mb`. Every one is optional; the module starts and serves with
+  data directory and 64 MiB, and declares five egress entries — the five PrusaLink
+  addresses, on port 80.
+- The settings: `printer`, the five PrusaLink slots' three keys each, and
+  `enrich_from_prusalink`, `enrich_gcode_full_read` and `enrich_gcode_daily_mb` —
+  nineteen options in all. Every one is optional; the module starts and serves with
   none of them set.
+- **Five PrusaLink slots instead of one.** Slot 1 keeps `prusalink_url`,
+  `prusalink_user` and `prusalink_password`, so an address and credential an earlier
+  install saved survive the upgrade with no migration; slots 2 to 5 add
+  `prusalink2_*` … `prusalink5_*`. The manifest grows to **nineteen** options and
+  **five** egress entries, one per slot's address, so the install approves five
+  addresses rather than one declaration stretched over five dial sites.
+- The **Bridges screen** (`#/bridges`): the five slots with their sanitised host, the
+  username, whether a password is set — never the value — the printer each address is
+  bound to, and four working choices per slot (**enabled**, **head read**, **full
+  gcode read**, **daily budget in MiB**), each saved by `POST /bridges` and applied at
+  once. An empty slot offers the reported address of a visible printer no slot holds,
+  with a copy button; an address and a password are entered in the settings form,
+  because a module cannot write its own settings.
+- **Tolerant address input.** A pasted `http://10.0.0.114/usb/` is trimmed to its host;
+  https, a port other than 80, a username inside the URL, a query, a fragment and a
+  value that names nothing are each refused on their own slot with their own code, and
+  the other slots keep reading.
+- **Two tiers.** The light index — the walk, the print history and the file name —
+  publishes as soon as a pass completes and answers every route; the deep tier reads
+  metadata from inside files afterwards. The landing page's count line states the last
+  full pass and the word `rebuilding` while a rebuild is under way, and one line under
+  it states the live generation, whether the light index is complete, and how many
+  deep reads have happened with how many queued (`GET /status`).
+- **A rebuild is a generation.** Each printer's index is a generation directory swapped
+  in by one atomic pointer write, with the previous generation kept as the rollback and
+  everything older pruned; the live generation serves and takes its event-driven folder
+  reads throughout, and a staged generation is swapped in only when its walk, its
+  history and every eligible `.bgcode` head read have landed.
 - The file-name reader: material, nozzle, layer height, printer model and estimated
   duration from the slicer's own naming convention, with the material and model
   lists held as data so a new value needs no release.
@@ -86,6 +114,12 @@ acceptance run, and the tag is the operator's to make.
 
 ### Fixed, found by the first live install
 
+- **`can_change` was a constant, and every Bridges control said so.** The answer
+  declared the caller's own answer on the module and never assigned it, so the screen
+  disabled all four controls per slot and printed `this needs the operator permission
+  on this module` to the person who holds it. The answer now asks the question
+  `POST /bridges` asks, with the same parameters, and a test holds three callers to
+  three answers.
 - **The module refused its own first start.** `enrich_from_prusalink` and
   `enrich_gcode_full_read` are declared `bool` in the manifest and the host sends them
   typed; the settings were held as text, so the start died with `cannot unmarshal bool
