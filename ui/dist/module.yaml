@@ -104,7 +104,7 @@ options:
     type: bool
     required: false
     default: "true"
-    summary: Reads the start of each .bgcode file for the settings it carries — up to 256 KiB a file, ten minutes for a thousand files. It stops while the printer is printing, and it is the switch for the head read alone. Each bridge's own head-read switch starts from this value.
+    summary: Reads the start of each .bgcode file for the settings it carries — up to 256 KiB a file, about forty minutes for a thousand files. It stops while the printer is printing, and it is the switch for the head read alone. Each bridge's own head-read switch starts from this value.
   - key: enrich_gcode_full_read
     type: bool
     required: false

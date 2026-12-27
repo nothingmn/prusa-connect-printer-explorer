@@ -168,13 +168,15 @@ acceptance run, and the tag is the operator's to make.
   prefix.
 
 - **The head read reaches the slicer block.** The cap was 64 KiB, and PrusaSlicer writes
-  the pictures before the slicer settings, so a chain is 60–150 KB: 7 of 659 versions on
-  the measured stick were read whole and the rest answered 24 keys of about 300. The cap
-  is now **256 KiB** — a ceiling, not a cost, because the read still closes at the first
-  G-code block — so a page shows the model, material, nozzle, layer height, filament in
-  grams and the estimated time for every `.bgcode` file, at about 100 MB and ten minutes
-  of printer time for the whole tree. `enrich_from_prusalink`'s summary and the egress
-  sentence state the new ceiling and the install approves it.
+  the pictures before the slicer settings, so a chain is each file's own prefix: on the
+  measured stick 42 KB to 256 KB, median 177 KB, and only 7 of 661 versions fitted in
+  64 KiB — the rest answered 24 keys of about 300. The cap is now **256 KiB** — a
+  ceiling, not a cost, because the read still closes at the first G-code block — and
+  **445 of 661 versions** read whole at it, each page showing the model, material,
+  nozzle, layer height, filament in grams and the estimated time. The measured pass was
+  233 MiB and about forty minutes, and the 216 versions longer even than 256 KiB are
+  marked, skipped and explained on their own pages. `enrich_from_prusalink`'s summary and
+  the egress sentence state the new ceiling and the install approves it.
 - **A read file keeps its grams on the grid.** The folder read carried the read's state
   forward but not the fields the file's own header fills, so a record's `filament_g` was
   empty while the stored block held `581.15`, and the grid's material and duration fell

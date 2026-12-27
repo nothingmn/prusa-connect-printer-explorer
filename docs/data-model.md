@@ -236,9 +236,10 @@ kept, and a key the module has never heard of is stored and shown like any other
 
 Magic `GCDE` at offset 0, then a file metadata block, printer and print blocks, then a **picture**,
 then the slicer block (a flat map of key to string, or a JSON document), then the G-code block. The order
-matters: the pictures come **before** the slicer block, so a chain on the reference stick runs
-**60–150 KB** and a head read capped at 256 KiB captures every one of them (PMC-09). One measured file
-whose chain was short still ended at offset 42,257 of 43,272,675. The blocks carry `printer_model`,
+matters: the pictures come **before** the slicer block, so a chain is each file's own prefix and on the
+reference stick it runs from **42 KB to 256 KB, median 177 KB** — 256 KiB capturing 445 of 661 versions
+whole (PMC-09). One measured file whose chain was short still ended at offset 42,257 of 43,272,675. The
+blocks carry `printer_model`,
 `filament_type` per extruder, `nozzle_diameter`, `layer_height`, filament used per extruder and
 `estimated printing time`.
 
@@ -387,23 +388,26 @@ through PrusaLink — and the Connect listing already supplies `size`, so the mo
 cleanly: the first 64 KiB arrive in about 0.35 s and the printer is healthy afterwards. The tree is
 14.5 GiB, but the deep read touches only its `.gcode` files: **571 files, 10.04 GiB, about 23.4 hours of
 the printer's own time** — about 22 days elapsed at the default budget. The head read is a different
-order of magnitude altogether: **666 files, each paying its own 60–150 KB prefix, about 100 MB and ten
-minutes**, once per file version. Both reads pause while a print is running.
+order of magnitude altogether: **666 versions, each paying its own 42–256 KB prefix, 233 MiB and about
+forty minutes measured**, once per file version. Both reads pause while a print is running.
 
 **The two reads, and their caps.**
 
 | Read | Scope | Bytes | Time | Cap |
 | --- | --- | --- | --- | --- |
-| Head | `.bgcode` only | ≤ 256 KiB, and in practice each file's own 60–150 KB prefix | ~1 s per file; 666 files / ~100 MB / ~10 min for the whole pass | 256 KiB, one at a time, closed as soon as the walk reaches the G-code block; pauses while a print runs. The cap is a ceiling, not a cost — see the measurement below |
+| Head | `.bgcode` only | ≤ 256 KiB, and in practice each file's own prefix: 42 KB to 256 KB, median 177 KB | ~2 s per file; 666 versions / 233 MiB / ~40 min measured for the whole pass | 256 KiB, one at a time, closed as soon as the walk reaches the G-code block; pauses while a print runs. The cap is a ceiling, not a cost — see the measurement below |
 | Full | `.gcode`, only with `enrich_gcode_full_read` | the whole file | 383 s for 49 MB; 571 files / 10.04 GiB / ~23.4 h of printer time, ~22 days at the default | `enrich_gcode_daily_mb` per **printer** per day (default 500 MB) — each enabled printer has its own queue and its own budget (FR-110) — one at a time, paused during a print, started only when the file fits the day's remainder, and a file larger than the whole budget is skipped (FR-83); the copy is deleted immediately after extraction and the SHA-256 is taken as the bytes pass |
 
 **The head read's ceiling, measured (PMC-08, raised by PMC-09).** The writer puts the pictures between
-the print block and the slicer block, so a chain on the reference stick is 60–150 KB. At FR-88's original
-64 KiB, **7 of 659 `.bgcode` versions** fit: they read 59,187–60,218 bytes, the rest were still reading at
-the 65,536-byte ceiling and answered only the 24 keys of the file, printer and print blocks. The ceiling
-is now **256 KiB**, which every measured chain fits, and it stays a ceiling rather than a cost because the
-read still closes at the first G-code block: this tree is about 100 MB and ten minutes of printer time
-once, instead of 43.6 MB and four. A chain longer than 256 KiB is still not a read, and its page says so.
+the print block and the slicer block, so a chain is each file's own prefix. At FR-88's original 64 KiB,
+**7 of 659 `.bgcode` versions** fit: they read 59,187–60,218 bytes, and the rest were still reading at the
+65,536-byte ceiling with only the 24 keys of the file, printer and print blocks. The ceiling is now
+**256 KiB**, which reads **445 of 661 versions whole**; their chains measure 41,782 bytes at the shortest,
+261,943 at the longest, the median at **176,930**, and the bands 7 under 64 KiB, 95 at 64–128, 172 at
+128–192 and 171 at 192–256. It stays a ceiling rather than a cost because the read still closes at the
+first G-code block. The **216** versions longer than 256 KiB are still not reads: each is asked three
+times, then marked and skipped with the sentence its page shows. The measured pass was 233 MiB and about
+forty minutes — not the 100 MB and ten minutes the first estimate projected.
 
 **The full read is best effort by design**: it is off unless the operator enables it, it stops at its
 daily budget and resumes at the next window, it remembers which file versions it completed so a
@@ -558,8 +562,8 @@ PrusaSlicer 2.9.x `.gcode` file's head is `; generated by …` plus thumbnails, 
 155 MB file, and everything useful sits in the last ~16.6 KB.
 
 **What that decided.** The name convention plus the Connect listing plus the print history are the
-primary sources, because they cost nothing per file. The `.bgcode` head read is cheap — 666 files,
-about 100 MB, ten minutes for the whole tree — so it is **on by default** whenever PrusaLink is
+primary sources, because they cost nothing per file. The `.bgcode` head read is cheap — 666 versions,
+233 MiB, forty minutes for the whole tree — so it is **on by default** whenever PrusaLink is
 configured, not an optional extra. A `.gcode` full read is the only way to the printer-settings block and
 is therefore an explicit, off-by-default, budgeted background pass, with the budget **per printer** and a
 per-file ceiling that keeps one 691 MiB file from eating a day and a half of a 22-day pass. A hash is

@@ -579,11 +579,213 @@ pass the restart had started.
 - **No tag, no release, no publish.** `module.yaml`, the binary's literal and `CHANGELOG.md`'s newest
   heading still read `0.1.0`, and the number was not bumped.
 - **The head read's ceiling was left where FR-88 put it** (§5.4). It is the one change that would make
-  this feature work for the whole tree and it is the operator's to take.
+  this feature work for the whole tree and it is the operator's to take — **taken as PMC-09 and measured
+  in §6**: 256 KiB reads 445 of 661 versions whole, and 216 still do not fit.
 - **`POST /reindex` and `POST /print` were not called**; the module's own enrichment document was reset
   once, under §5.1's rule, and nothing else in it was edited by hand.
-- **One leftover defect, recorded and not fixed:** a folder read carries `config_state`, `config_keys`,
-  `raw_doc`, `sha256` and the tool counts forward, but not the header-derived fields — so a file whose
-  name carries no grams answers `filament_g: null` on the record although its block holds
+- **One leftover defect, recorded and not fixed here:** a folder read carries `config_state`,
+  `config_keys`, `raw_doc`, `sha256` and the tool counts forward, but not the header-derived fields — so a
+  file whose name carries no grams answers `filament_g: null` on the record although its block holds
   `filament used [g] = 581.15`. The page still shows the value in the slicer table; the grid's grams
-  column is what is empty. `internal/walk/walk.go`'s carry is where the six fields belong.
+  column is what is empty. **Fixed as PMC-10 and proved live in §6.5.**
+
+## 6. The wave F redeploy — the ceiling is 256 KiB, and a folder read keeps what a header said (2026-12-27)
+
+Two rulings taken from this run, one deploy, one restart. `PMC-09` raises FR-88's head-read ceiling from
+64 KiB to 256 KiB; `PMC-10` makes a folder read carry the fields a header fills. The deploy was one
+`git archive` of `91e3c51`, installed by the same identifier and version, and the instance kept its grant,
+its index, its history and its one printer throughout. `prusa_connect_db` was not touched, no print was
+started, and nothing on the operator's stick was written.
+
+**What this section changes about the earlier ones.** §5.4 projected that 256 KiB would read the whole
+tree. It does not: **445 of 661 versions read whole and 216 are still over the ceiling**, and the pass
+cost 233 MiB and forty minutes rather than the projected 100 MB and ten. The projection was drawn from the
+seven files that fitted in 64 KiB; the census below is the measurement, and the documents were corrected
+to it. Raising it again is the operator's decision and was not taken here.
+
+### 6.1 The release, the install, the grant and the health checks
+
+```
+$ git rev-parse HEAD
+91e3c516dd90d2791cd6045f1b02a0bc59b41916
+$ git archive HEAD | tar -x -C /home/robchartier/work/pexp-91e3c51 && ln -sfn ../core .core
+$ docker run … golang:1.26.11 sh -c 'for p in $(python3 scripts/platforms.py module.yaml); do … go build -trimpath -o release/…'
+built prusa-connect-printer-explorer_linux_amd64
+built prusa-connect-printer-explorer_linux_arm64
+built prusa-connect-printer-explorer_darwin_arm64
+built prusa-connect-printer-explorer_windows_amd64.exe
+$ docker exec -u 10001 prusa_connect sh -c 'cd /config/config.d/pex-release-91e3c51 && sha256sum -c checksums.txt'
+… 10 lines, every one OK
+$ docker exec prusa_connect /prusa_connect module add -approve -from /config/config.d/pex-release-91e3c51 \
+    github.com/nothingmn/prusa-connect-printer-explorer@0.1.0
+installed com.github.aux.nothingmn.prusa-connect-printer-explorer/prusa-connect-printer-explorer as sink:prusa-connect-printer-explorer
+  checksums   10 files verified against checksums.txt
+  setting     enrich_from_prusalink (bool, default true). Reads the start of each .bgcode file for the settings it carries — up to 256 KiB a file, ten minutes for a thousand files. …
+  connects … The printer sends back the first 256 KiB of a .bgcode even with the deep read off, …
+  granted     org:local#viewer@sink:prusa-connect-printer-explorer for observe. …
+  enabled     yes
+$ docker restart prusa_connect && docker ps --format '{{.Names}} {{.Status}}' | grep prusa_connect
+prusa_connect Up 20 seconds (healthy)
+$ curl -s -o /dev/null -w '%{http_code}' http://10.0.0.160:8080/api/v1/health        → 200
+$ curl -s http://10.0.0.160:8080/api/v1/readiness | …  {"ready":true,"serving":8,"declared":8,"blocked":[]}
+$ curl -s http://10.0.0.160:8080/api/v1/grants/subject/sink:prusa-connect-printer-explorer/direct
+{"subject":"sink:prusa-connect-printer-explorer","items":[{"object":"device:07e893bb-b922-4ff0-9ad3-061b957400c3","relation":"operator","subject":"sink:prusa-connect-printer-explorer"}]}
+$ docker exec prusa_connect sha256sum …/modules/prusa-connect-printer-explorer/bin/prusa-connect-printer-explorer_linux_amd64
+73574b1fe877b2e3330f87d3afbf1980fc100ecd2ee61d1550246742ae332f1d   ← the release's own checksums.txt says the same
+$ docker exec prusa_connect grep -c '^  - key:' …/bundle/module.yaml     → 19
+$ docker exec prusa_connect grep -c 'option: prusalink' …/bundle/module.yaml → 5
+$ curl -s "$M/bridges" | …  can_change true · count 5 · bound 1
+  slot1 {"state":"bound","host":"10.0.0.114","user":"maker","password_set":true,
+         "printer":{"id":"07e893bb-…","name":"Hermes MK4"},
+         "prefs":{"enabled":true,"head_read":true,"full_read":false,"daily_mb":500}}
+```
+
+One install, one restart, the grant unchanged, the slot-1 address and credential unchanged with no
+migration.
+
+### 6.2 The 654 skipped entries, cleared in the module's own document
+
+A version in the skipped list is never asked again, so the new ceiling reaches nothing until those entries
+go. The instance's `enrich.json` was backed up beside itself as `enrich.json.before-256k` (77,395 bytes,
+the file as the previous build left it), and the `skipped` map was emptied — nothing else in the document
+was touched: the 7 completed versions stayed completed and the 5 paths the printer no longer has stayed
+queued and unasked.
+
+```
+$ docker exec -u 10001 prusa_connect cat …/07e893bb…/enrich.json     # before
+completed 7   queue 5   skipped 654
+skipped reasons [("the read stopped before the file's metadata was whole, so it is not read again", 654)]
+$ docker exec -u 10001 prusa_connect ls -ln …
+-rw------- 1 10001 10001  77395 … enrich.json.before-256k
+$ … the edited document written back as uid 10001, mode 600 …
+{"schema_version":1,"queue":[…5…],"skipped":{},…}
+```
+
+The restart is what makes the module read it: on the first tick every eligible `.bgcode` version was back
+on the queue.
+
+### 6.3 The re-read, as the counters show it
+
+Reads began 01:55:17 and the queue was empty (bar the five dead paths) at 02:34:48 — **about forty
+minutes**, 1,079 head requests, 244,567,202 bytes:
+
+```
+$ curl -s "$M/status" | …
+01:55:30Z  head   58  MB   8.4  queue 598  skipped   3
+01:57:30Z  head  121  MB  18.8  queue 537  skipped   4
+02:05:39Z  head  280  MB  46.5  queue 414  skipped  20
+02:16:46Z  head  574  MB 114.3  queue 252  skipped  87
+02:24:10Z  head  772  MB 159.6  queue 144  skipped 131
+02:34:48Z  head 1079  MB 233.2  queue   5  skipped 216
+```
+
+Every read that reached its file's G-code block logged `read its head metadata (388 keys)` — 388 keys, not
+the 24 the 64 KiB ceiling had left, on file after file:
+
+```
+… file="usb/rich/work/Rich Boss Cup Holder_0.4n_0.2mm_PETG_MK4IS_7h21m.bgcode": read its head metadata (388 keys)
+… file="usb/rob/potv/inserts/FIXED_POTV Lobo_slicer_0.4n_0.2mm_FLEX_MK4IS_21h31m.bgcode": read its head metadata (388 keys)
+```
+
+### 6.4 The census: 445 read whole, 216 still over the ceiling
+
+Read off the 661 raw documents the pass left in `gen/1/meta/` (`read_bytes`, and `saw_gcode` for a whole
+document):
+
+```
+whole documents   445        ← was 7 under the 64 KiB ceiling
+cut documents     216        ← 213 stopped exactly at 262,144 bytes, 3 stopped at 65,536
+read_bytes of the whole:  min 41,782 · median 176,930 · p90 242,459 · max 261,943
+  under 64 KiB    7
+  64–128 KiB     95
+  128–192 KiB   172
+  192–256 KiB   171
+```
+
+So the chains on this stick are **not** 60–150 KB, as §5.4 estimated from the seven files that fitted: the
+median is 177 KB and a third run past 256 KiB. The three that stopped at 65,536 are the printer closing at
+64 KiB on three large files (1.5 MB, 2.7 MB and 4.7 MB), which no ceiling this module sets will change.
+
+The 216 are recorded as skipped with the same sentence they carried before, and their pages say so — that
+is the designed outcome for a file whose metadata prefix does not fit in one head, not a silent gap.
+
+### 6.5 The record keeps what the header said — the same file, before and after a folder read
+
+`usb/rob/r4/enclosure/Both.bgcode` is the clean case: its display name is `Both.bgcode`, so it carries no
+material, no nozzle, no layer height, no model, no duration and never a gram. Everything below is off its
+own blocks.
+
+```
+$ curl -s "$M/file?printer=$P&path=usb/rob/r4/enclosure/Both.bgcode"
+ file.display_name        Both.bgcode
+ file.config_state        head        (was "failed" with 24 keys)
+ file.config_keys         388
+ file.material            FLEX
+ file.nozzle_mm           0.4
+ file.layer_height_mm     0.2
+ file.printer_model       MK4IS
+ file.estimated_seconds   29830       ← 8h 17m 10s, off the block
+ file.filament_g          107.36      ← off the block, and the field that used to be null
+ file.folder_read_at      2026-12-27T02:35:15.069744578Z   ← a folder read **after** the head read
+```
+
+`folder_read_at` is the proof of `PMC-10`: the pass' folder read rebuilt that row at 02:35:15, seven minutes
+after the head read landed at ~02:28, and the derived fields are still on it. Before the fix that rebuild
+dropped all six and the record answered `filament_g: null` while the document on disk held the value.
+
+The same file on the grid, which is what a person actually sees:
+
+```
+$ curl -s "$M/files?q=Both.bgcode" | …
+{"path":"usb/rob/r4/enclosure/Both.bgcode","display_name":"Both.bgcode","material":"FLEX",
+ "duration_seconds":29830,"duration_source":"estimate","extension":"bgcode","size_bytes":2115803}
+```
+
+Material and duration, on a name that carries neither: the row's two fields are the record's, and the
+record's are the header's.
+
+### 6.6 The two tests that fail without each fix
+
+```
+$ docker run … golang:1.26.11 sh -c 'go test ./internal/walk/... -count=1 -run "Derived|NamesValue" -v'
+--- PASS: TestADerivedFieldSurvivesTheFolderRead
+--- PASS: TestTheFolderReadKeepsTheNamesValueOverTheHeaders
+$ # with the carry reverted to the six fields it had:
+--- FAIL: TestADerivedFieldSurvivesTheFolderRead
+    enrichment_test.go:78: after the folder read: printer_model = <nil>, want the header's MK4IS
+--- FAIL: TestTheFolderReadKeepsTheNamesValueOverTheHeaders
+    enrichment_test.go:125: filament = <nil>, want the header's 12.5 grams beside the name's material
+```
+
+The ceiling has its own gate: `TestAChainPastTheCeilingIsNotAWholeRead` builds a chain larger than the
+ceiling (a 300 KiB picture before the slicer block) and asserts the read stops, is not whole and is not
+recorded as read; `TestHeadReadStopsAtBlock` asserts no read passes 256 KiB.
+
+### 6.7 What the measurement corrected in the documents
+
+The projection in §5.4 — "256 KiB fits every chain, about 100 MB and ten minutes" — is wrong, and the
+documents were edited to the census in §6.4 rather than left to age:
+
+- the requirements' FR-82, FR-88, NFR-12 and §4 table now state a census, not a sample: 445 of 661 whole,
+  216 over, median 177 KB, and the pass' measured 233 MiB and forty minutes;
+- the design's §11.1, §11.3 and §12.2 and its §16 cost table say the same;
+- data-model §7.1 and §8 state the bands measured here;
+- `PMC-09` in `decisions.md` keeps its ruling and records what the run answered, including that its own
+  projection was too optimistic;
+- `enrich_from_prusalink`'s summary and the README's cost line are corrected to "about forty minutes for a
+  thousand files". **That wording reaches the instance at the next install**, not this one: the manifest
+  this deploy installed still says ten minutes, which is why the correction is recorded here rather than
+  presented as live.
+
+### 6.8 What was not done
+
+- **No tag, no release, no publish**, and the version is still `0.1.0` in all four places.
+- **`POST /reindex` and `POST /print` were not called.** The index, its one generation and its history are
+  what the restart left.
+- **The 216 over-ceiling versions were not raised again.** 256 KiB is the ruling; a further raise (512 KiB
+  or 1 MiB) is a new decision with its own cost, and the census above is what it would be taken on.
+- **Three documents carry a zero `read_at`.** Every raw document on the instance holds
+  `read_at: 0001-01-01T00:00:00Z` and an empty `printer_id`, both fields data-model §7.4 declares. Neither
+  is shown on any page (§13.1 lists `raw_doc` as unshown) and neither is used by an answer, so this is a
+  record defect and not a behaviour one. It predates this deploy — the 65,536-byte documents the earlier
+  build wrote carry it too — and it is recorded rather than fixed under this wave.
