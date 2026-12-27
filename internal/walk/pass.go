@@ -428,6 +428,7 @@ func (s *Scheduler) replaceStaged(work *printerWork, folder string, listing devi
 				record.SHA256 = held.SHA256
 				record.ToolChanges = held.ToolChanges
 				record.ToolsUsed = held.ToolsUsed
+				keepDerived(&record, held)
 			}
 
 			break

@@ -15,7 +15,7 @@ import (
 
 // The limits of one connection, measured and then fixed.
 const (
-	// Timeout bounds one request end to end. A printer that has not answered 64 KiB in
+	// Timeout bounds one request end to end. A printer that has not answered 256 KiB in
 	// twenty seconds is not going to, and a background worker must never hold its only
 	// slot for longer than a person would wait.
 	Timeout = 20 * time.Second

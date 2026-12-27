@@ -1196,13 +1196,19 @@ func (s *Scheduler) replace(work *printerWork, folder string, listing deviceapi.
 
 			if index.Version(held) == record.Version {
 				// The same version keeps what was read of it, so a pass over an unchanged
-				// tree reads no metadata twice.
+				// tree reads no metadata twice — and that includes what the read said about
+				// the file, not only that a read happened. A folder read builds a fresh
+				// record from the listing and the name, so a field only a header carries
+				// (grams, above all) would be dropped here while its raw document sat on
+				// disk with the value: the record answered `filament_g: null` and the grid's
+				// grams column was empty for a file whose block holds 581.15.
 				record.ConfigState = held.ConfigState
 				record.ConfigKeys = held.ConfigKeys
 				record.RawDoc = held.RawDoc
 				record.SHA256 = held.SHA256
 				record.ToolChanges = held.ToolChanges
 				record.ToolsUsed = held.ToolsUsed
+				keepDerived(&record, held)
 			}
 		}
 
@@ -1220,6 +1226,45 @@ func (s *Scheduler) replace(work *printerWork, folder string, listing deviceapi.
 		Attempts: 1,
 	}
 	s.mu.Unlock()
+}
+
+// keepDerived carries a previous record's derived fields onto a fresh one, and only into the
+// blanks.
+//
+// The rule is FR-86's: a value the file name gave is never replaced by one a header gave, so a field
+// the new record already holds stays exactly as the name wrote it. A field it does not hold takes
+// the previous record's value — which for grams is always the header's own answer, because the name
+// never carries one — so a folder read over an unchanged tree costs no read and loses nothing.
+func keepDerived(record *index.FileRecord, held index.FileRecord) {
+	if record.PrinterModel == nil && held.PrinterModel != nil {
+		model := *held.PrinterModel
+		record.PrinterModel = &model
+	}
+
+	if record.Material == nil && held.Material != nil {
+		material := *held.Material
+		record.Material = &material
+	}
+
+	if record.NozzleMM == nil && held.NozzleMM != nil {
+		nozzle := *held.NozzleMM
+		record.NozzleMM = &nozzle
+	}
+
+	if record.LayerHeightMM == nil && held.LayerHeightMM != nil {
+		height := *held.LayerHeightMM
+		record.LayerHeightMM = &height
+	}
+
+	if record.FilamentG == nil && held.FilamentG != nil {
+		grams := *held.FilamentG
+		record.FilamentG = &grams
+	}
+
+	if record.EstimatedSeconds == nil && held.EstimatedSeconds != nil {
+		seconds := *held.EstimatedSeconds
+		record.EstimatedSeconds = &seconds
+	}
 }
 
 // queueChild adds one subfolder a listing named to the front of this pass's queue, so the walk

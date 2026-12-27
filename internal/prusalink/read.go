@@ -15,21 +15,22 @@ import (
 
 // The windows a read takes, in bytes (design §11.3, §12.1).
 const (
-	// HeadCap is the most a .bgcode head read pulls: 64 KiB, which is the requirement's own cap
-	// (FR-88, NFR-12) and what a page is meant to cost.
+	// HeadCap is the most a .bgcode head read pulls: 256 KiB (FR-88, NFR-12 as amended by PMC-09).
 	//
-	// The measurement behind it — a real file's metadata ending at byte 9,406 and a print's own
-	// chain at 42,257 — is not the whole story, and the live run said so: the writer puts the
-	// pictures **before** the slicer block, so a chain is file + printer + print metadata, then
-	// the thumbnails, then 20–40 KB of slicer settings, then the G-code block. Six of 659 files
-	// on the reference stick have a chain inside this ceiling and the rest do not (PMC-08, and
-	// the acceptance run's own row). Raising it is a requirements decision, not a repair: the
-	// module reads what fits and says so on the page of a file that does not.
-	HeadCap = 64 << 10
+	// It was 64 KiB, and the live measurement said that ceiling was too small for the layout
+	// PrusaSlicer writes. The writer puts the pictures **before** the slicer block, so a chain is
+	// file + printer + print metadata, then the thumbnails, then 20–40 KB of slicer settings, then
+	// the G-code block: 60–150 KB on the reference stick, and 7 of 659 versions fit inside 64 KiB.
+	// The 654 that did not were stored, marked and skipped, and a version skipped is never asked
+	// again — so the ceiling did not just cost keys, it cost the read. At 256 KiB every one of the
+	// 659 chains fits. It is a **ceiling, not a cost**: the read still closes at the first G-code
+	// block, so a file pays its own prefix (60–150 KB), and the whole tree is projected at about
+	// 100 MB and ten minutes of printer time rather than 43.6 MB and four (PMC-09).
+	HeadCap = 256 << 10
 
 	// HeadChunk is how much a head read takes before it asks whether the block chain has
 	// already yielded what it wants. Eight kilobytes is the granularity of the early close,
-	// so a real file closes after about two chunks rather than after 64 KiB.
+	// so a real file closes when its own chain ends rather than at the cap.
 	HeadChunk = 8 << 10
 
 	// HeadWindow is the first slice of a .gcode file the ASCII reader wants: the generator
@@ -46,9 +47,10 @@ const (
 // the text metadata it carries.
 //
 // It reads at most HeadCap bytes whatever happens, and it closes the body the moment a parse
-// of what has arrived yields keys, so the read costs the printer about 64 KiB of a file that
-// may be 150 MB. The returned document carries no SHA-256 and no tools: those need the whole
-// file, and this read never sees it.
+// of what has arrived reached the first G-code block, so the read costs the printer each file's
+// own metadata prefix (60–150 KB on the measured stick) of a file that may be 150 MB. The
+// returned document carries no SHA-256 and no tools: those need the whole file, and this read
+// never sees it.
 func (c *Client) Head(ctx context.Context, filePath string, size int64, version string) (gcode.RawDocument, int64, error) {
 	uri, err := readPath(filePath)
 	if err != nil {

@@ -174,8 +174,8 @@ func TestReadBGCodeSynthetic(t *testing.T) {
 		t.Fatal("a chain that reached the G-code block does not record it")
 	}
 
-	if doc.ReadBytes > 64<<10 {
-		t.Fatalf("the walk read %d bytes, and a head is 64 KiB", doc.ReadBytes)
+	if doc.ReadBytes > 256<<10 {
+		t.Fatalf("the walk read %d bytes, and a head's ceiling is 256 KiB", doc.ReadBytes)
 	}
 
 	if doc.SchemaVersion != SchemaVersion {

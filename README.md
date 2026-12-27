@@ -64,7 +64,7 @@ already carries, so a saved address and credential survive the upgrade; the rest
 | `prusalink_user`, `prusalink_password` | Its Digest credentials. The password is never stored, logged or shown: the Bridges screen says `password set` or `no password` and nothing more. |
 | `prusalink2_url` … `prusalink5_url` | Slots 2 to 5, the same rule each: one address, one printer. |
 | `prusalink2_user`, `prusalink2_password` … `prusalink5_user`, `prusalink5_password` | Their credentials. |
-| `enrich_from_prusalink` | `true` by default: read the start of each `.bgcode` for its settings (~64 KiB, ~0.35 s a file). |
+| `enrich_from_prusalink` | `true` by default: read the start of each `.bgcode` for its settings (60–150 KB a file, up to 256 KiB, about a second a file). |
 | `enrich_gcode_full_read` | `false` by default: download each `.gcode` once to read the settings at its end. |
 | `enrich_gcode_daily_mb` | The full read's budget per printer per day, 1 to 10240, clamped and logged. |
 
@@ -144,7 +144,7 @@ enabled     yes
 | First index of the reference tree | 341 folders, 1,248 files, ~9 min at one request a second | the index line and `/status` |
 | `device.files` per folder | median 0.38 s, worst 1.35 s; 19.5 % answered from the server's cache at ~6 ms | this table |
 | A nightly rebuild | a second generation built beside the live one, served from the live one until the swap; two generations on disk, everything older pruned | the count line's `rebuilding`, `/status` |
-| Head read (`.bgcode`) | 666 files, 43.6 MB, ~4 min, ~0.35 s a file | `enrich_from_prusalink`'s summary, the tier line |
+| Head read (`.bgcode`) | 666 files, each file's own prefix (60–150 KB), ~100 MB and ~10 min in total, ~1 s a file | `enrich_from_prusalink`'s summary, the tier line |
 | Full read (`.gcode`) | 571 files, 10.04 GiB, ~23.4 h of printer time, ~22 days at 500 MB/day | `enrich_gcode_full_read`'s summary, the Bridges screen |
 | The largest file | 690.8 MiB: ~90 min of the one temporary slot, 1.4 days of budget | the file's own page |
 | A bridge's daily budget | 1 to 10240 MiB per slot per day, clamped on save, shared by the whole-file read | the Bridges screen |

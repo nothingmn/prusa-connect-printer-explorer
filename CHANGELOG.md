@@ -95,7 +95,7 @@ acceptance run, and the tag is the operator's to make.
 - The rebuild trigger: `POST /reindex` queues a full pass over the printers you can
   see. `GET /status` answers the counters — files, folders, deferred folders, the
   metadata reads and their bytes — per printer and across the fleet.
-- The enrichment worker: the `.bgcode` head read capped at 64 KiB, the whole-file
+- The enrichment worker: the `.bgcode` head read capped at 256 KiB, the whole-file
   `.gcode` read streamed once under a per-printer daily budget reset at 00:00 UTC,
   the per-file ceiling skip, the pause during a print, and one temporary file deleted
   on every path.
@@ -166,6 +166,21 @@ acceptance run, and the tag is the operator's to make.
   third condition asked nothing, so a staged index was swapped in with none of its
   `.bgcode` files read; it now waits for the head reads that reached the metadata
   prefix.
+
+- **The head read reaches the slicer block.** The cap was 64 KiB, and PrusaSlicer writes
+  the pictures before the slicer settings, so a chain is 60–150 KB: 7 of 659 versions on
+  the measured stick were read whole and the rest answered 24 keys of about 300. The cap
+  is now **256 KiB** — a ceiling, not a cost, because the read still closes at the first
+  G-code block — so a page shows the model, material, nozzle, layer height, filament in
+  grams and the estimated time for every `.bgcode` file, at about 100 MB and ten minutes
+  of printer time for the whole tree. `enrich_from_prusalink`'s summary and the egress
+  sentence state the new ceiling and the install approves it.
+- **A read file keeps its grams on the grid.** The folder read carried the read's state
+  forward but not the fields the file's own header fills, so a record's `filament_g` was
+  empty while the stored block held `581.15`, and the grid's material and duration fell
+  back to the name alone. Every derived field now survives a folder read — on the live
+  index and on a staged generation alike — and the name still wins where the name has a
+  value.
 
 ### Not yet done
 

@@ -4,7 +4,7 @@ package prusalink
 // one or two keys, because the parse that decided when to stop closed the body as soon as
 // *any* block had decoded: the file metadata block is two keys and sits in the first
 // kilobyte, so every read stopped there while the slicer, printer and print blocks — some
-// 40 KB of settings — sat unread inside the same 64 KiB window.
+// 40 KB of settings — sat unread inside the same head window.
 //
 // These fixtures are synthesised from the key set the measured files carry (data-model
 // §7.1 and §7.2): no file of the operator's, and no credential, is committed here.
@@ -245,17 +245,17 @@ func TestACutShortHeadReadNamesItsVersion(t *testing.T) {
 	}
 }
 
-// TestAChainPastTheCeilingIsNotAWholeRead is the limit the live run measured (PMC-08). The writer puts
+// TestAChainPastTheCeilingIsNotAWholeRead is the limit the live run measured. The writer puts
 // the pictures **before** the slicer block, so a print's settings sit behind its thumbnails: on the
-// reference stick a chain ran 60–150 KB and only six of 659 files reached their slicer block inside
-// the 64 KiB head.
+// reference stick a chain ran 60–150 KB, seven of 659 versions fit inside the old 64 KiB head, and
+// FR-88's ceiling was raised to 256 KiB for the rest (PMC-09).
 //
-// A file that does not fit is not a file this build can read, and it must say so rather than count as
-// read: `saw_gcode` is false, the document is stored and marked, and the version is recorded as
-// skipped with its page's own sentence. Raising the ceiling is a requirements decision (FR-88).
+// A file whose chain is longer even than that is still not a file this build can read, and it must
+// say so rather than count as read: `saw_gcode` is false, the document is stored and marked, and the
+// version is recorded as skipped with its page's own sentence.
 func TestAChainPastTheCeilingIsNotAWholeRead(t *testing.T) {
 	slicer := "layer_height=0.2\nperimeters=3\nfill_pattern=grid\n" + strings.Repeat("# padding\n", 2400)
-	picture := strings.Repeat("\x00", 80<<10)
+	picture := strings.Repeat("\x00", 300<<10)
 
 	block := func(kind uint16, compressed bool, params, payload []byte) []byte {
 		stored := payload

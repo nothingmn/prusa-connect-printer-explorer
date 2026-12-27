@@ -348,7 +348,7 @@ func deflate(t *testing.T, payload []byte) []byte {
 }
 
 // TestHeadReadStopsAtBlock is §11.3's head read: the document comes from the metadata block, the
-// read never exceeds the 64 KiB cap, and a file far larger than the cap costs only the cap.
+// read never exceeds the 256 KiB cap, and a file far larger than the cap costs only the cap.
 func TestHeadReadStopsAtBlock(t *testing.T) {
 	for _, name := range []string{"a short file", "a file far longer than the cap"} {
 		t.Run(name, func(t *testing.T) {

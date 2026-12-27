@@ -912,10 +912,10 @@ func (w *Worker) perform(
 //
 // The document is stored and marked — that has already happened — and what it does hold goes on
 // the record, so a page is never blanker for the retry. What it does not do is count as the read:
-// the version keeps its place in the queue and is asked again, because the same 64 KiB that
-// stopped a build short of the metadata prefix is enough for this reader to reach it. After
-// MaxAttempts it is skipped with the sentence its own page shows, so the queue settles rather than
-// asking a printer for ever for a file whose metadata cannot fit in one head.
+// the version keeps its place in the queue and is asked again, because the raised ceiling (FR-88,
+// PMC-09) reaches the metadata prefix of every chain the live stick carries. After MaxAttempts it
+// is skipped with the sentence its own page shows, so the queue settles rather than asking a
+// printer for ever for a file whose metadata cannot fit in one head.
 func (w *Worker) incomplete(
 	printerID string, record index.FileRecord, item index.EnrichItem, held readOutcome, doc *index.EnrichDocument,
 ) {
