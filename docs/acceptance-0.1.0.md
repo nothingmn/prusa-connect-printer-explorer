@@ -784,8 +784,16 @@ documents were edited to the census in §6.4 rather than left to age:
   what the restart left.
 - **The 216 over-ceiling versions were not raised again.** 256 KiB is the ruling; a further raise (512 KiB
   or 1 MiB) is a new decision with its own cost, and the census above is what it would be taken on.
-- **Three documents carry a zero `read_at`.** Every raw document on the instance holds
-  `read_at: 0001-01-01T00:00:00Z` and an empty `printer_id`, both fields data-model §7.4 declares. Neither
-  is shown on any page (§13.1 lists `raw_doc` as unshown) and neither is used by an answer, so this is a
-  record defect and not a behaviour one. It predates this deploy — the 65,536-byte documents the earlier
-  build wrote carry it too — and it is recorded rather than fixed under this wave.
+- **Every raw document carries a zero `read_at` and an empty `printer_id`.** Both fields are declared by
+  data-model §7.4 and the reader never sets them. Neither is rendered — the slicer header prints `read_at`
+  only for a whole-file read (`ui/src/slicer-config.svelte`), and `printer_id` is in no answer — so this is
+  a record defect and not a behaviour one. It predates this deploy: the 65,536-byte documents the earlier
+  build wrote carry it too. Recorded, not fixed under this wave.
+- **A skipped version's page says `the read failed`, not the skip sentence.** FR-83 requires the version
+  to be "recorded as skipped with the sentence its own page shows", and the sentence is recorded — in
+  `enrich.json` and as the count on `/status` — but no route answers it, so a file over the ceiling reads
+  `config_state: failed` and the slicer header draws "the read failed". What the page does carry is honest
+  and useful: `usb/rob/weeds/MiqroFullCase_seal_FLEX_MK4IS_18m.bgcode` answers `config_state: failed`,
+  `config_keys: 24`, `material: FLEX`, `filament_g: 4.31` — the partial document's own values — with
+  `groups_note.sha256: "not computed: the file has not been read to the end"`. Surfacing the sentence is a
+  route-and-screen change and was not made here.
