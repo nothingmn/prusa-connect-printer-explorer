@@ -21,6 +21,7 @@ neither leaves the module's page.
 | Explorer (the default landing page) | `#/` | The module's entry in the host's navigation; it is the route the bundle opens with |
 | Explorer with a printer live | `#/?printer=<the printer's device id>` | Choosing a printer in the left pane |
 | File details | `#/details?printer=<the printer's device id>&path=<the file's path, URL-encoded>` | **View Details** on a row, or a direct link |
+| Bridges (the five PrusaLink slots) | `#/bridges` | The `Bridges` link in the Explorer's header, or a direct link (§8) |
 
 The details route carries the printer as well as the path because the same path on two printers is two
 files (FR-4), so a path alone does not name one (FR-42, FR-46). A hash with a path and no printer still
@@ -31,13 +32,14 @@ Both are **hash routes of the single-page bundle**, not module registrations. Th
 bundle at its declared `ui.entry` path, the module registers no catch-all, and the bundle resolves
 `#/…` itself once the page has loaded — so a deep link to
 `#/details?printer=<id>&path=…` works and the OpenAPI
-path set stays exactly the nine paths of §6 (ten registrations, since `/printers` carries two). Both screens
+path set stays exactly the ten paths of §6 (twelve registrations, since `/printers` and `/bridges`
+each carry two). All three screens
 read their state from the
 URL, so a reload, a shared link and the browser's back button all land on the same screen with the
-same content. Neither screen navigates outside the module's page, and neither opens the host's own
+same content. No screen navigates outside the module's page, and none opens the host's own
 device pages or a PrusaLink page.
 
-## 2. Conventions that apply to both screens
+## 2. Conventions that apply to every screen
 
 | Topic | Rule |
 | --- | --- |
@@ -208,6 +210,24 @@ list chooses the printer you **watch** (the live pane), the filter chooses whose
 When the index holds history rows that matched no file, one fixed second line sits under the count
 line, in the same weight: `3 recorded prints have no file on the stick` (FR-21). It is the only place
 that number is shown and it is not a control.
+
+Under that, in the same muted weight and never as a control, one **tier line**: which generation is
+live, whether the light index is complete, and how far the deep reads have got (FR-119 to FR-122).
+The light half comes from the `/files` index block; the deep half is the `/status` counters, which is
+the only route that counts a head read (DSG-35).
+
+| Situation | Text |
+| --- | --- |
+| Light index complete, deep read working | `generation 3 · light index complete · deep reads 812 so far · 96 queued` |
+| Light index complete, deep read with nothing queued | `generation 3 · light index complete · deep reads 908 so far` |
+| Light index complete, deep read off | `generation 3 · light index complete · deep reads off` |
+| First pass running | `generation 3 · light index building · deep reads 0 so far` |
+| Nothing read yet | `light index not read yet · deep reads 0 so far` |
+| The counters could not be read | `generation 3 · light index complete · the tier figures could not be read` |
+
+The number after `deep reads` is the head reads the module has made — the deep tier's own count, over
+the printers this caller can see — and `queued` is what waits behind them. A generation number of zero
+is omitted rather than drawn as a zero.
 
 The number is the count of files matching the current query, filters and printer filter, over the
 whole index of every enabled printer the caller can see — not the page (FR-21, FR-69). The line is
@@ -667,7 +687,7 @@ printer: the print start tells the printer to print, and the switch tells the mo
 ## 6. What the UI calls
 
 Each control maps to exactly one route of the module. No control calls an address the module does not
-own, and no route exists only because the UI does not draw it (FR-71). These nine paths are exactly the
+own, and no route exists only because the UI does not draw it (FR-71). These ten paths are exactly the
 module's registrations (MR-13); the screens themselves are hash routes of the bundle (§1).
 
 | UI element | Route | Method |
@@ -676,19 +696,24 @@ module's registrations (MR-13); the screens themselves are hash routes of the bu
 | Explorer left pane: a row's enabled switch | `/printers` with the printer id and its new flag | POST |
 | Explorer left pane: the live view, on selection and every 2.5 s | `/live?printer=<id>` | GET |
 | Explorer right pane: query, filters, printer filter, sort, page | `/files` | GET |
+| Explorer band 1: the tier line's deep-read counters | `/status` | GET |
 | Row thumbnails, and the live pane's preview | `/thumbnail?printer=<id>&path=<path>` | GET |
 | File details: all fields and the history | `/file?printer=<id>&path=<path>` | GET |
 | File details: the live state line | `/printer-state?printer=<id>&path=<path>` | GET |
+| Bridges: the five slots, their binding and their four choices | `/bridges` | GET |
+| Bridges: one slot's four choices | `/bridges` with the slot and whichever value moved | POST |
 | Start Print: the confirmation's send | `/print` with the printer's id, the file's path and the nonce | POST |
 | No screen control | `/reindex` — the operator's rebuild trigger, refused without the operate class | POST |
 | No screen control | `/openapi.json` — the host serves the fragment for client generators | — |
 
 **The count line is not a `/status` call.** It is drawn from `/files`' own `index` block — the files, the
-build state, the last completed read and the unmatched-history count arrive with the grid — and `/status`
-is not consumed by the bundle at all. An earlier draft of this table mapped the count line to `/status`;
-that mapping is **superseded** (DSG-30), and the bundle consumes neither `/status` nor `/reindex`. Both are
-still registered, still checked, and still part of the module's surface for whoever calls them directly
-(FR-71).
+build state, the last completed read, the generation, the last full pass and the unmatched-history count
+arrive with the grid. An earlier draft of this table mapped the count line to `/status`; that mapping is
+**superseded** (DSG-30), and the ruling stands. What `#/` does read from `/status` is the tier line's
+deep-read counters and nothing else: a head read is a fact only that route counts, `/files` carries no
+such field, and asking for it once per grid load keeps the count line's single-answer rule intact
+(DSG-35). `/reindex` stays unconsumed: no screen starts a rebuild. Both are still registered, still
+checked, and still part of the module's surface for whoever calls them directly (FR-71).
 
 ## 7. The decisions this document is built to
 
@@ -716,8 +741,11 @@ Nothing here is open. Each line is a ruling that shapes a layout, recorded in fu
   viewer sees the reason, never a blank failure (§4.2, DSG-22).
 - **The printer travels with the path** (DSG-06): `#/details?printer=<id>&path=<path>`, and the three
   parameterised routes take `printer=` beside `path`, because a path alone is ambiguous on a fleet (§1).
-- **The count line comes from `/files`** (DSG-30), not `/status`; the bundle consumes neither `/status` nor
-  `/reindex` (§6).
+- **The count line comes from `/files`** (DSG-30), not `/status`; the tier line's deep-read counters
+  are the one thing `/status` answers, and `/reindex` stays unconsumed (§3.4, §6, DSG-35).
+- **Five bridges, four choices each** (PMC-03, FR-113 to FR-118): the Bridges screen is a hash route
+  of this page (§8), it never shows a password and never offers a field for one, and an address is
+  changed in the settings rather than from a screen.
 - **A two-printer filter is a comma list** (DSG-21), and the default sort's ties break on folder then path
   (DSG-29) — both stated above so a reload or a shared link reproduces exactly what was on screen (§3.7,
   §3.11).

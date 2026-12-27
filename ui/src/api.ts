@@ -82,6 +82,100 @@ export interface GridIndex {
 	unmatched_history: number;
 	storage: string;
 	connection: string;
+	/** Which build of each printer's index is live, and when its last full pass completed. */
+	generation: number;
+	full_pass_at: string | null;
+	/** Whether a new generation is being built beside the live one (PMC-06). */
+	rebuild_staged: boolean;
+}
+
+/** GET /status: one row per printer and a module-wide total (FR-96). */
+export interface StatusAnswer {
+	printers: StatusPrinter[];
+	totals: StatusTotals;
+}
+
+/** One printer's counters: its index figures and its deep-read figures. */
+export interface StatusPrinter {
+	id: string;
+	name: string;
+	files: number;
+	folders: number;
+	generation: number;
+	full_pass_at: string | null;
+	rebuild_staged: boolean;
+	storage: string;
+	connection: string;
+	enrich: StatusEnrich;
+}
+
+/** The deep tier's counters, per printer: what it has read and what is waiting. */
+export interface StatusEnrich {
+	head: { requests: number; bytes: number };
+	full: { requests: number; bytes: number };
+	queue_depth: number;
+	off_reason: string | null;
+	skipped: number;
+}
+
+/** The module-wide line, computed over the caller's visible and enabled set. */
+export interface StatusTotals {
+	printers: number;
+	files: number;
+	raw_documents: number;
+	requests: number;
+	bytes: number;
+	enrich_on: boolean;
+	off_reason: string | null;
+}
+
+/**
+ * One of the five PrusaLink slots (ui §8, data model §16).
+ *
+ * `host` is the sanitised address and never the value the operator typed, `password_set` says
+ * whether a credential is stored and never what it is, and `reason` carries a refused address's
+ * own code and sentence.
+ */
+export interface BridgeView {
+	slot: number;
+	host?: string;
+	configured: boolean;
+	user?: string;
+	password_set: boolean;
+	state: string;
+	status: string;
+	reason: { code: string; sentence: string } | null;
+	printer: { id: string; name: string } | null;
+	prefs: BridgePrefs;
+	/** The prepopulate hint an empty slot offers with a copy button (FR-118). */
+	suggested_host?: string;
+}
+
+/** The four per-bridge working choices an operator changes (FR-116). */
+export interface BridgePrefs {
+	enabled: boolean;
+	head_read: boolean;
+	full_read: boolean;
+	daily_mb: number;
+}
+
+/** GET and POST /bridges: the five slots and the two counts the heading line states. */
+export interface BridgesAnswer {
+	slots: BridgeView[];
+	count: number;
+	bound: number;
+	configured: number;
+	/** The caller's own `operate_resource` answer on this module, which is what POST asks. */
+	can_change: boolean;
+}
+
+/** One bridge's change: the slot, and whichever of the four values moved. */
+export interface BridgeChange {
+	slot: number;
+	enabled?: boolean;
+	head_read?: boolean;
+	full_read?: boolean;
+	daily_mb?: number;
 }
 
 /** One row of the grid's printer filter, over the caller's visible and enabled set. */
@@ -287,10 +381,13 @@ const routes = (namespace: string) => {
 	return {
 		listPrinters: operation('list-printers', 'GET', `${base}/printers`, 'json'),
 		setPrinterEnabled: operation('set-printer-enabled', 'POST', `${base}/printers`, 'json', 'application/json'),
+		listBridges: operation('list-bridges', 'GET', `${base}/bridges`, 'json'),
+		setBridge: operation('set-bridge', 'POST', `${base}/bridges`, 'json', 'application/json'),
 		listFiles: operation('list-files', 'GET', `${base}/files`, 'json'),
 		readFile: operation('read-file', 'GET', `${base}/file`, 'json'),
 		readLive: operation('read-live', 'GET', `${base}/live`, 'json'),
 		readPrinterState: operation('read-printer-state', 'GET', `${base}/printer-state`, 'json'),
+		readStatus: operation('read-status', 'GET', `${base}/status`, 'json'),
 		readThumbnail: operation('read-thumbnail', 'GET', `${base}/thumbnail`, 'raw'),
 		startPrint: operation('start-print', 'POST', `${base}/print`, 'json', 'application/json'),
 		deviceThumbnail: operation('device-thumbnail', 'GET', '/api/v1/devices/{id}/files/thumbnail', 'raw'),
@@ -321,6 +418,16 @@ export const moduleApi = (host: ModuleHost) => {
 		/** The answer to a refused toggle is the route's own refusal; nothing is guessed here. */
 		setPrinterEnabled: (body: EnabledRequest) =>
 			transport.call<PrinterList>(held.setPrinterEnabled, { body }, host.signal),
+
+		/** The five PrusaLink slots: one request, and no device read of its own (ui §8.1). */
+		listBridges: () => transport.call<BridgesAnswer>(held.listBridges, {}, host.signal),
+
+		/** One slot's four choices. The answer is the whole screen's state, read back. */
+		setBridge: (body: BridgeChange) =>
+			transport.call<BridgesAnswer>(held.setBridge, { body }, host.signal),
+
+		/** The counters the Explorer's tier line reads: what the deep tier has read and queued. */
+		readStatus: () => transport.call<StatusAnswer>(held.readStatus, {}, host.signal),
 
 		listFiles: (query: FilesQuery) =>
 			transport.call<FilesAnswer>(held.listFiles, { query }, host.signal),

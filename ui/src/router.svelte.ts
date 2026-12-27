@@ -7,11 +7,12 @@
 //   #/                                   the Explorer
 //   #/?printer=<device id>               the Explorer with one printer live
 //   #/details?printer=<id>&path=<path>   one file
+//   #/bridges                            the five PrusaLink slots (ui §8)
 //
 // Every value a screen reads is a query parameter and nothing is held in memory across a
 // navigation, which is what makes FR-50's "returns with its state intact" true by
 // construction.
-export type Screen = 'explorer' | 'details';
+export type Screen = 'explorer' | 'details' | 'bridges';
 
 export interface Route {
 	screen: Screen;
@@ -79,7 +80,7 @@ export const readRoute = (hash: string = globalThis.location?.hash ?? ''): Route
 	const query = at < 0 ? '' : raw.slice(at + 1);
 
 	return {
-		screen: path === '/details' ? 'details' : 'explorer',
+		screen: path === '/details' ? 'details' : path === '/bridges' ? 'bridges' : 'explorer',
 		params: new URLSearchParams(query),
 	};
 };
@@ -97,6 +98,14 @@ export const detailsHash = (printer: string, path: string): string => {
 
 	return `#/details?${params.toString()}`;
 };
+
+/**
+ * The Bridges screen's address (ui §8).
+ *
+ * It carries no parameters: the screen reads the five slots and nothing else, so a reload and a
+ * shared link land on the same screen.
+ */
+export const bridgesHash = '#/bridges';
 
 /** A set of parameters, copied out of a route's and nothing else. */
 const pick = (params: URLSearchParams, keys: readonly string[]): URLSearchParams => {

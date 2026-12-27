@@ -10,13 +10,13 @@
 	// refresh never re-fetches it, so scroll position and an open dialog survive (FR-105).
 	import { onMount } from 'svelte';
 
-	import type { FileRow, FilesAnswer, PrinterRow } from './api';
+	import type { FileRow, FilesAnswer, PrinterRow, StatusAnswer } from './api';
 	import { moduleApi } from './api';
 	import { agoText, countText, dateText, dateTimeText, durationText, middleCut, DASH } from './format';
 	import { heldHost } from './host';
 	import Pager from './pager.svelte';
 	import { refusalText } from './printable';
-	import { detailsHash, filesQueryOf, gridOf, rememberGrid, writeExplorer } from './router.svelte';
+	import { bridgesHash, detailsHash, filesQueryOf, gridOf, rememberGrid, writeExplorer } from './router.svelte';
 	import StartPrint from './start-print.svelte';
 	import Thumbnail from './thumbnail.svelte';
 
@@ -38,6 +38,14 @@
 	let failed = $state(false);
 	let first = true;
 	let token = 0;
+
+	/**
+	 * The counters the tier line reads (FR-96): what the light index holds and what the deep tier
+	 * has read and queued. `/status` is asked once per grid load, never on the grid's 2.5 s cadence,
+	 * and the count line itself still comes from `/files` alone (DSG-30).
+	 */
+	let status = $state<StatusAnswer | null>(null);
+	let statusFailed = $state(false);
 
 	/** The dialog, while it is open: the row it was opened for. */
 	let asking = $state<{ printer: string; path: string; state: string } | null>(null);
@@ -125,10 +133,24 @@
 		first = false;
 	};
 
+	/**
+	 * The tier figures: the deep read's counters, which `/files` does not carry and `/status`
+	 * does. A failed read leaves the last answer on screen and does not fail the grid.
+	 */
+	const loadStatus = async (): Promise<void> => {
+		try {
+			status = await api.readStatus();
+			statusFailed = false;
+		} catch {
+			statusFailed = true;
+		}
+	};
+
 	$effect(() => {
 		const want = query;
 
 		void load(want);
+		void loadStatus();
 	});
 
 	onMount(() => {
@@ -253,9 +275,74 @@
 				: t('count.matched', { matched: got.matched, files: index.files });
 		}
 
-		if (when !== null) return fleet ? t('count.read_fleet', { files: index.files, printers: got.printers.length, when }) : t('count.read', { files: index.files, when });
+		if (when !== null) {
+			// The generation's own line (FR-120, PMC-06): the last full pass, and the word
+			// `rebuilding` while a new generation is being built beside the live one. An older
+			// index carries no full-pass instant, so the read time stands in rather than nothing.
+			const pass = index.full_pass_at !== null ? agoText(t, index.full_pass_at) : null;
+
+			if (pass !== null) {
+				if (index.rebuild_staged) {
+					return fleet
+						? t('count.rebuilt_fleet', { files: index.files, printers: got.printers.length, when: pass })
+						: t('count.rebuilt', { files: index.files, when: pass });
+				}
+
+				return fleet
+					? t('count.full_pass_fleet', { files: index.files, printers: got.printers.length, when: pass })
+					: t('count.full_pass', { files: index.files, when: pass });
+			}
+
+			return fleet ? t('count.read_fleet', { files: index.files, printers: got.printers.length, when }) : t('count.read', { files: index.files, when });
+		}
 
 		return fleet ? t('count.files_fleet', { files: index.files, printers: got.printers.length }) : t('count.files', { files: index.files });
+	});
+
+	/**
+	 * The two tiers in one line: which generation is live, whether its light index is complete, and
+	 * how far the deep reads have got (FR-119 to FR-122).
+	 *
+	 * The light half is the `/files` index block's own figures; the deep half is `/status`'s
+	 * counters, because a file's head read is a fact only that route counts.
+	 */
+	const tierLine = $derived.by((): string => {
+		const got = answer;
+		if (got === null) return '';
+
+		const index = got.index;
+
+		let light = t('tier.light.none');
+		if (index.building) light = t('tier.light.building');
+		else if (index.completed_at !== null) light = t('tier.light.complete');
+
+		let deep = t('tier.unknown');
+
+		if (status !== null && !statusFailed) {
+			if (!status.totals.enrich_on) {
+				deep = t('tier.deep.off');
+			} else {
+				let done = 0;
+				let queued = 0;
+
+				for (const printer of status.printers) {
+					done += printer.enrich.head.requests;
+					queued += printer.enrich.queue_depth;
+				}
+
+				if (queued > 0 && done > 0) {
+					deep = t('tier.deep.progress', { done: countText(done), queued: countText(queued) });
+				} else if (queued > 0) {
+					deep = t('tier.deep.queued', { queued: countText(queued) });
+				} else {
+					deep = t('tier.deep.done', { done: countText(done) });
+				}
+			}
+		}
+
+		return index.generation > 0
+			? t('tier.line', { generation: countText(index.generation), light, deep })
+			: t('tier.line_no_generation', { light, deep });
 	});
 
 	const unmatchedLine = $derived(
@@ -359,6 +446,8 @@
 
 <section class="grid">
 	<div class="toprow">
+		<a class="bridges" href={bridgesHash}>{t('bridges.link')}</a>
+
 		<div class="search">
 			<label class="pe-visually-hidden" for="file-search">{t('search.label')}</label>
 			<input
@@ -404,6 +493,7 @@
 		<p class="counts" aria-live="polite">
 			{countLine}
 			{#if unmatchedLine !== ''}<span class="unmatched">{unmatchedLine}</span>{/if}
+			{#if tierLine !== ''}<span class="tier">{tierLine}</span>{/if}
 		</p>
 	</div>
 
@@ -760,6 +850,23 @@
 		display: block;
 		font-size: 12px;
 		color: var(--pe-quiet);
+	}
+
+	/* The tier line: which generation is live, and what the deep read has done so far. */
+	.tier {
+		display: block;
+		font-size: 12px;
+		color: var(--pe-quiet);
+		font-variant-numeric: tabular-nums;
+		white-space: normal;
+	}
+
+	/* The one navigation link on this screen: the Bridges screen is a hash route of this page. */
+	.bridges {
+		color: var(--pe-accent);
+		font-size: 12px;
+		text-decoration: none;
+		white-space: nowrap;
 	}
 
 	.menu {
