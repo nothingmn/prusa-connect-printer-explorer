@@ -104,7 +104,7 @@ options:
     type: bool
     required: false
     default: "true"
-    summary: Reads the start of each .bgcode file for the settings it carries — up to 256 KiB a file, about forty minutes for a thousand files. It stops while the printer is printing, and it is the switch for the head read alone. Each bridge's own head-read switch starts from this value.
+    summary: Reads the start of each .bgcode file for the settings it carries — up to 1 MiB a file, and normally only each file's own start, about forty minutes for a thousand files. It stops while the printer is printing, and it is the switch for the head read alone. Each bridge's own head-read switch starts from this value.
   - key: enrich_gcode_full_read
     type: bool
     required: false
@@ -132,27 +132,27 @@ egress:
     ports: [80]
     from: process
     why: Reads slicer metadata from files on the printer's own USB stick, at the PrusaLink address you type. It writes nothing to the printer and keeps no copy of a file.
-    sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 256 KiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
+    sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 1 MiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
   - option: prusalink2_url
     ports: [80]
     from: process
     why: Reads slicer metadata from files on the second printer's own USB stick, at that printer's PrusaLink address. It writes nothing to the printer and keeps no copy of a file.
-    sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 256 KiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
+    sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 1 MiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
   - option: prusalink3_url
     ports: [80]
     from: process
     why: Reads slicer metadata from files on the third printer's own USB stick, at that printer's PrusaLink address. It writes nothing to the printer and keeps no copy of a file.
-    sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 256 KiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
+    sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 1 MiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
   - option: prusalink4_url
     ports: [80]
     from: process
     why: Reads slicer metadata from files on the fourth printer's own USB stick, at that printer's PrusaLink address. It writes nothing to the printer and keeps no copy of a file.
-    sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 256 KiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
+    sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 1 MiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
   - option: prusalink5_url
     ports: [80]
     from: process
     why: Reads slicer metadata from files on the fifth printer's own USB stick, at that printer's PrusaLink address. It writes nothing to the printer and keeps no copy of a file.
-    sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 256 KiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
+    sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 1 MiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
 
 ui:
   entry: ui/index.js

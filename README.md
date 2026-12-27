@@ -144,7 +144,7 @@ enabled     yes
 | First index of the reference tree | 341 folders, 1,248 files, ~9 min at one request a second | the index line and `/status` |
 | `device.files` per folder | median 0.38 s, worst 1.35 s; 19.5 % answered from the server's cache at ~6 ms | this table |
 | A nightly rebuild | a second generation built beside the live one, served from the live one until the swap; two generations on disk, everything older pruned | the count line's `rebuilding`, `/status` |
-| Head read (`.bgcode`) | 666 versions, each its own prefix (42–256 KB, median 177 KB), 233 MiB and ~40 min in total; 445 read whole, 216 over the ceiling | `enrich_from_prusalink`'s summary, the tier line |
+| Head read (`.bgcode`) | 666 versions, each its own prefix (42–256 KB, median 177 KB), 233 MiB and ~40 min in total; at the old 256 KiB ceiling 445 read whole and 216 were over it, so the cap is 1 MiB | `enrich_from_prusalink`'s summary, the tier line |
 | Full read (`.gcode`) | 571 files, 10.04 GiB, ~23.4 h of printer time, ~22 days at 500 MB/day | `enrich_gcode_full_read`'s summary, the Bridges screen |
 | The largest file | 690.8 MiB: ~90 min of the one temporary slot, 1.4 days of budget | the file's own page |
 | A bridge's daily budget | 1 to 10240 MiB per slot per day, clamped on save, shared by the whole-file read | the Bridges screen |

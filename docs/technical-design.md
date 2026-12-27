@@ -227,7 +227,7 @@ options:
     type: bool
     required: false
     default: "true"
-    summary: Reads the start of each .bgcode file for the settings it carries — up to 256 KiB a file, about forty minutes for a thousand files. It stops while the printer is printing, and it is the switch for the head read alone.
+    summary: Reads the start of each .bgcode file for the settings it carries — up to 1 MiB a file, and normally only each file's own start, about forty minutes for a thousand files. It stops while the printer is printing, and it is the switch for the head read alone.
   - key: enrich_gcode_full_read
     type: bool
     required: false
@@ -255,7 +255,7 @@ egress:
     ports: [80]
     from: process
     why: Reads slicer metadata from files on the printer's own USB stick, at the PrusaLink address you type. It writes nothing to the printer and keeps no copy of a file.
-    sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 256 KiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
+    sends: The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 1 MiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses.
 
 ui:
   entry: ui/index.js
@@ -315,7 +315,7 @@ absent; the fifth is the design's own read, under the same `observe` permission 
 | Field | Text | Length | Ceiling |
 | --- | --- | --- | --- |
 | `why` | Reads slicer metadata from files on the printer's own USB stick, at the PrusaLink address you type. It writes nothing to the printer and keeps no copy of a file. | **161** | 200 |
-| `sends` | The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 256 KiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses. | **273** | 300 |
+| `sends` | The username and password, in an Authorization header, and the path of each file read. The printer sends back the first 1 MiB of a .bgcode even with the deep read off, all of a .gcode when it is on, or a preview picture; the copy is deleted at once. Nothing else crosses. | **271** | 300 |
 
 Both are counted in characters, not bytes, and the ceiling is enforced twice before a reviewer ever sees
 it. `manifest.Parse` enforces both itself (`boundedText`, `MaxEgressWhy = 200`, `MaxEgressSends = 300`), so
@@ -1536,15 +1536,17 @@ have offered a button that cannot work.
 
 | Read | Files | Bytes a file | Switch | Cap |
 | --- | --- | --- | --- | --- |
-| Head | `.bgcode` only | at most 256 KiB, closed as soon as the walk reaches the first G-code block; 42 KB to 256 KB measured, median 177 KB | `enrich_from_prusalink` (default on) | 256 KiB, one at a time, paused during a print |
+| Head | `.bgcode` only | at most 1 MiB, closed as soon as the walk reaches the first G-code block; 42 KB to 256 KB measured, median 177 KB | `enrich_from_prusalink` (default on) | 1 MiB, one at a time, paused during a print |
 | Full | `.gcode` only | the whole file, streamed once | `enrich_gcode_full_read` (default off) | `enrich_gcode_daily_mb` per printer per day (default 500), one at a time, paused during a print, skipped when the file exceeds a whole day's budget |
 
 Measured cost, and it is the reason for the split: the head pass is 666 versions, each paying its own
 metadata prefix — 42 KB to 256 KB, median 177 KB, because the pictures precede the slicer block — which at
 the 256 KiB ceiling read 445 of 661 whole for 233 MiB and about forty minutes of the printer's time, the
-other 216 being asked three times and skipped; the full pass is 571 files, 10.04 GiB and about 23.4 hours
-of the printer's own time, about 22 days elapsed at the default budget. The largest file is 690.8 MiB — about 1.4 days of
-budget and about 90 minutes of the one temporary slot.
+other 216 being asked three times and skipped; the cap has been 1 MiB since PMC-11, which costs a tree of
+files that already fit nothing extra because the read still closes at its own end. The full pass is 571
+files, 10.04 GiB and about 23.4 hours of the printer's own time, about 22 days elapsed at the default
+budget. The largest file is 690.8 MiB — about 1.4 days of budget and about 90 minutes of the one
+temporary slot.
 
 ### 11.2 The PrusaLink client, and the address rule
 
@@ -1610,10 +1612,10 @@ loops and never blocks a request** (FR-94, REV-21, AC-20).
 
 ### 11.3 Where a read starts and ends
 
-- **Head** (`Client.Head(ctx, printerPath, size)`): `GET /{storage}/{path}`, read at most 262,144 bytes
-  into a buffer, close the body at the moment the walk reaches the first G-code block or at 256 KiB,
+- **Head** (`Client.Head(ctx, printerPath, size)`): `GET /{storage}/{path}`, read at most 1,048,576 bytes
+  into a buffer, close the body at the moment the walk reaches the first G-code block or at 1 MiB,
   whichever comes first. The cap is a ceiling and not a cost: on the reference stick a chain is 42 KB to
-  256 KB (median 177 KB) and the read stops at its own end (PMC-09, acceptance §6.4). Measured: first byte at ~0.042 s, 64 KiB at ~0.35 s, and the
+  256 KB (median 177 KB) and the read stops at its own end (PMC-09, PMC-11, acceptance §6.4 and §7). Measured: first byte at ~0.042 s, 64 KiB at ~0.35 s, and the
   printer answers `/api/v1/status` in 8 ms afterwards.
 - **Full** (`Client.Full(ctx, printerPath, size, dst io.Writer)`): `GET /{storage}/{path}`, streamed once
   into a temporary file, with the last 1 MiB kept in a ring buffer and `sha256` computed as the bytes pass.
@@ -1741,9 +1743,10 @@ func ReadBGCode(r io.ReaderAt, size int64) (RawDocument, error)
   pictures, then the slicer block with the several hundred settings this module exists for, then the
   G-code block. A reader that stopped at the first picture answered 24 keys of about 300, and with the
   head read capped at 64 KiB only seven of 659 versions on the reference stick fit anyway — which is why
-  FR-88's ceiling is 256 KiB (PMC-09): 445 of 661 versions read whole at that cap, with chains from 42 KB
+  FR-88's ceiling went to 256 KiB (PMC-09): 445 of 661 versions read whole at that cap, with chains from 42 KB
   to 256 KB and a median of 177 KB, and the early close keeps the cap a ceiling rather than a cost. The
-  216 longer than 256 KiB are marked, skipped and explained on their own pages.
+  216 longer than 256 KiB are marked, skipped and explained on their own pages, and the ceiling is 1 MiB
+  since PMC-11 so that they are read rather than skipped.
 
 - **File header, 10 bytes:** magic `GCDE` (bytes 0–3), version `uint32` (must be 1), checksum type
   `uint16` (0 none, 1 CRC32).
@@ -1766,7 +1769,7 @@ func ReadBGCode(r io.ReaderAt, size int64) (RawDocument, error)
 - **Stop:** the first type-1 block. Nothing this reader wants can appear after it. Measured: all five
   metadata/thumbnail blocks of a real file end at byte 9,406 of 149,258; a chain whose pictures sit
   between the print block and the slicer block is each file's own prefix — 42 KB to 256 KB, median 177 KB
-  — and 445 of 661 versions end inside the 256 KiB head.
+  — and 445 of 661 versions end inside the old 256 KiB head, which is why the cap is 1 MiB (PMC-11).
 - **Merge precedence** when a key appears in several blocks: print > printer > file > slicer, because a
   real 2.6.0 file carries the statistics in both printer and print metadata.
 
@@ -1946,7 +1949,7 @@ preview strings of §13.4 are present.
 
 **`internal/gcode`** — `TestReadBGCodeFixture` (the saved real file: all four metadata types, both
 thumbnail sizes, a zlib slicer block, a CRC on every block, stopped at the first G-code block, and
-`bytes read < 256 KiB`); `TestCompressedSizeFieldOnlyWhenCompressed` (a synthesised block at compression 0
+`bytes read < 1 MiB`); `TestCompressedSizeFieldOnlyWhenCompressed` (a synthesised block at compression 0
 followed by one at compression 1 — the desync rule); `TestCRC32IEEE`; `TestBGCodeJSONBlock`;
 `TestASCIIHeadAndTail`; `TestASCIIBothConfigBlocks`; `TestASCIIRepeatedKeyAndDuplicates`;
 `TestASCIITruncatedTailMarksIncomplete`; `TestASCIIThumbnailBlockDiscarded`; `TestASCIIValueBounds`;
@@ -1961,7 +1964,7 @@ printer reports as its `lan_ipv4` — enrichment off with `url-host` and no dial
 `TestRedirectRefused` (302, 307 and 308 to a second listener, zero connections there);
 `TestDigestChallenge` (a fake printer sending the measured `WWW-Authenticate`, asserting the five RFC 2069
 fields plus `algorithm` when the challenge carries one, and refusing a wrong password);
-`TestHeadReadStopsAtBlock` (the read closes at the G-code block and never reads past 256 KiB);
+`TestHeadReadStopsAtBlock` (the read closes at the G-code block and never reads past 1 MiB);
 `TestFullReadHashesAsItStreams`; `TestFullReadKeepsTheGeneratorLine` (the rewound head window of §11.3 puts
 `; generated by PrusaSlicer …` in the document, from **one** transfer); `TestTailWindow` (the statistics of
 a synthetic file are found in the last 1 MiB and not in the first); `TestPictureRelay` (PrusaLink
@@ -2240,7 +2243,7 @@ screen blames the printer (OQ-7, AC-11).
 | --- | --- | --- |
 | First index of the reference tree | 476 listing requests, ~15 min at 1 s spacing, 0.44 MB of JSON | the index line and `/status` |
 | `device.files` per folder | median 0.38 s, worst 1.35 s; 19.5 % answered from the server's cache at ~6 ms | this table |
-| Head read (`.bgcode`) | 666 versions, each its own 42–256 KB prefix (median 177 KB), 233 MiB and ~40 min in total | `enrich_from_prusalink`'s summary |
+| Head read (`.bgcode`) | 666 versions, each its own 42–256 KB prefix (median 177 KB), 233 MiB and ~40 min in total; 1 MiB cap since, which the 216 over 256 KiB needed | `enrich_from_prusalink`'s summary |
 | Full read (`.gcode`) | 571 files, 10.04 GiB, ~23.4 h of printer time, ~22 days at 500 MB/day | `enrich_gcode_full_read`'s summary |
 | The largest file | 690.8 MiB: ~90 min of the one temporary slot, 1.4 days of budget | the file's own page |
 | Memory | 64 MiB declared, 48 MiB measured ceiling for the sum of every enabled printer | NFR-1 |
@@ -2282,7 +2285,7 @@ is the mapping from each rule to where the design makes it hold.
 | R3 every outbound connection declared | one dial site, `internal/prusalink`; one egress entry, §3.1 | `TestEveryDialIsDeclared` (source walk) |
 | R4 the declared space enforced where the connection is made | §11.2's two stages — shape at start, host binding on the first fleet answer and per pass — `CheckRedirect` refusing every 3xx | `TestURLValidation` (zero connections per refused form), `TestValidationOrder`, `TestRedirectRefused` |
 | R5 `sends` names the data | §3.3: credentials and the header, the path, the head bytes with the deep read off, the whole file when on, the picture, the deletion | the field-by-field mapping in §3.3 against §11's reads |
-| R6 every declared cap enforced | 256 KiB head, 25 rows, 300/200 characters, `enrich_gcode_daily_mb` per printer per day, one temporary file | `TestHeadReadStopsAtBlock`, `TestPageClamp`, `TestManifestEgressWithinCeilings`, `TestBudgetPerPrinterPerDay` |
+| R6 every declared cap enforced | 1 MiB head, 25 rows, 300/200 characters, `enrich_gcode_daily_mb` per printer per day, one temporary file | `TestHeadReadStopsAtBlock`, `TestPageClamp`, `TestManifestEgressWithinCeilings`, `TestBudgetPerPrinterPerDay` |
 | R7 every non-GET route checks the caller and declares the action | `mutating(...)` in `routes.go` asks `operate_resource` on `resource_kind: sink`, which is what `checks:` declares; the per-printer right is a second question — `operate` on that device (§9.2) | `TestEveryMutatingRouteAsks`, `TestViewerIsRefusedAndNothingChanges` (store hash unchanged) |
 | R8 every read answers as the caller | `visible(r)` and `ListParams{Principal: …}` at every call site; `fleet` is the only package that calls `List` | `TestReadsSeeCallerFleet` (2 for A, 1 for B, every reading route) |
 | R9 invisible equals nonexistent | one `resolvePrinter(...)` taking the principal and the `printer=`/`path` pair; one fault `PRINTER_NOT_FOUND` | `TestInvisibleIs404`, byte-comparison of status, code and body on every parameterised route |

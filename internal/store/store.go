@@ -405,6 +405,13 @@ func (s *Store) WriteWalk(printerID string, doc WalkDocument) error {
 // document carries its own printer, path and version, so a reader needs nothing but
 // the file.
 //
+// Two of those fields are stamped here rather than by a reader, because a reader cannot know
+// them and both were declared and never set: `printer_id` is the printer the store is filing
+// under, and `read_at` is the moment the read's document was handed over — the read has just
+// returned, so this is the read's own time in UTC (data model §7.4). Every raw document is
+// written through this one call, whether a `.bgcode` head read or a whole-file `.gcode` read
+// produced it, so a document on disk never again carries an empty printer and a zero date.
+//
 // While a rebuild is staged the document is written into **both** generations: the live one
 // serves the page now, and the staged one is what the swap makes live, so a head read that
 // lands during a rebuild is visible at once and is not lost when the pointer flips (PMC-06).
@@ -412,6 +419,9 @@ func (s *Store) WriteDoc(printerID string, raw gcode.RawDocument) error {
 	if raw.Version == "" {
 		return errors.New("store: a raw document names no version")
 	}
+
+	raw.PrinterID = printerID
+	raw.ReadAt = time.Now().UTC()
 
 	key := index.VersionKeyOfVersion(raw.Version)
 

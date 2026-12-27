@@ -493,3 +493,68 @@ func TestNoDirectory(t *testing.T) {
 		t.Fatalf("an empty directory was opened: %v", err)
 	}
 }
+
+// TestAStoredDocumentCarriesWhenItWasReadAndByWhom is data model §7.4's two fields the readers
+// cannot fill. A head read and a whole-file read each hand the store a document that names no
+// printer and no time, because neither reader knows them: the printer is the store's own filing
+// argument and the time is the moment the read's document arrived. Both fields were declared by
+// §7.4 and never set, so every raw document on the live instance carried `printer_id: ""` and
+// `read_at: 0001-01-01T00:00:00Z`. Every raw document is written through WriteDoc, whichever read
+// produced it, so that is where they are stamped.
+//
+// On the code before the fix this fails with `printer_id = ""` and `read_at = 0001-01-01 00:00:00
+// +0000 UTC` for both sources.
+func TestAStoredDocumentCarriesWhenItWasReadAndByWhom(t *testing.T) {
+	held := open(t)
+
+	for _, source := range []string{gcode.SourceHead, gcode.SourceFile} {
+		t.Run(source, func(t *testing.T) {
+			// A reader's own document: path, version, source and the keys it parsed, and
+			// neither of the two fields this test is about.
+			raw := gcode.RawDocument{
+				SchemaVersion: gcode.SchemaVersion,
+				Path:          "usb/part.bgcode",
+				Version:       "version-" + source,
+				Source:        source,
+				Complete:      true,
+				Comments:      map[string]string{},
+				Config:        map[string]string{"filament used [g]": "12.5"},
+			}
+
+			if raw.PrinterID != "" || !raw.ReadAt.IsZero() {
+				t.Fatal("the fixture carries a printer or a time before it is stored")
+			}
+
+			before := time.Now().UTC()
+
+			if err := held.WriteDoc(printerA, raw); err != nil {
+				t.Fatalf("write the document: %v", err)
+			}
+
+			stored, present, err := held.ReadDoc(printerA, index.VersionKeyOfVersion(raw.Version))
+			if err != nil {
+				t.Fatalf("read the document back: %v", err)
+			}
+
+			if !present {
+				t.Fatal("the document was not stored")
+			}
+
+			if stored.PrinterID != printerA {
+				t.Fatalf("printer_id = %q, want %q: the stored document names no printer", stored.PrinterID, printerA)
+			}
+
+			if stored.ReadAt.IsZero() {
+				t.Fatalf("read_at = %v: the stored document names no time", stored.ReadAt)
+			}
+
+			if stored.ReadAt.Before(before.Add(-time.Second)) || stored.ReadAt.After(time.Now().UTC().Add(time.Second)) {
+				t.Fatalf("read_at = %v, want the moment of the read (%v or just after)", stored.ReadAt, before)
+			}
+
+			if name, offset := stored.ReadAt.Zone(); name != "UTC" || offset != 0 {
+				t.Fatalf("read_at = %v in zone %q, want UTC", stored.ReadAt, name)
+			}
+		})
+	}
+}

@@ -183,6 +183,20 @@ acceptance run, and the tag is the operator's to make.
   back to the name alone. Every derived field now survives a folder read — on the live
   index and on a staged generation alike — and the name still wins where the name has a
   value.
+- **The head read's ceiling is 1 MiB, so the files the old cap cut are read.** At 256 KiB
+  **445 of 661 versions** read whole and 216 did not, and 213 of those 216 stopped exactly
+  on the cap — a chain that ends just past it, not a file too large to read. The cap is
+  now **1 MiB**, still a ceiling rather than a cost: the read closes at the first G-code
+  block, so a file that already fitted costs what it cost before and only the cut ones are
+  read further. `enrich_from_prusalink`'s summary and the egress sentence state the new
+  ceiling, so the install approves it; a version longer even than 1 MiB is still marked,
+  skipped and explained on its own page rather than half-read.
+- **A raw read's record says when it was read and which printer it describes.** Two
+  fields data model §7.4 declares — `printer_id` and `read_at` — were written empty and
+  zero by every read, so a stored document named neither the printer it came from nor the
+  minute it was read. Both are now set on every raw document either read writes. Existing
+  documents keep the old zeros: a version is read once, and rewriting one would claim its
+  read happened now.
 
 ### Not yet done
 

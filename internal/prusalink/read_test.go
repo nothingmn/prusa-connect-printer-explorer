@@ -246,16 +246,16 @@ func TestACutShortHeadReadNamesItsVersion(t *testing.T) {
 }
 
 // TestAChainPastTheCeilingIsNotAWholeRead is the limit the live run measured. The writer puts
-// the pictures **before** the slicer block, so a print's settings sit behind its thumbnails: on the
-// reference stick a chain ran 60–150 KB, seven of 659 versions fit inside the old 64 KiB head, and
-// FR-88's ceiling was raised to 256 KiB for the rest (PMC-09).
+// the pictures **before** the slicer block, so a print's settings sit behind its thumbnails: on
+// the reference stick a chain ran 42 KB to 256 KB, median 177 KB, and 213 of the 216 versions
+// over the old 256 KiB cap stopped exactly on it. FR-88's ceiling is therefore 1 MiB (PMC-11).
 //
 // A file whose chain is longer even than that is still not a file this build can read, and it must
 // say so rather than count as read: `saw_gcode` is false, the document is stored and marked, and the
 // version is recorded as skipped with its page's own sentence.
 func TestAChainPastTheCeilingIsNotAWholeRead(t *testing.T) {
 	slicer := "layer_height=0.2\nperimeters=3\nfill_pattern=grid\n" + strings.Repeat("# padding\n", 2400)
-	picture := strings.Repeat("\x00", 300<<10)
+	picture := strings.Repeat("\x00", 1300<<10)
 
 	block := func(kind uint16, compressed bool, params, payload []byte) []byte {
 		stored := payload

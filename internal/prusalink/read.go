@@ -15,18 +15,25 @@ import (
 
 // The windows a read takes, in bytes (design §11.3, §12.1).
 const (
-	// HeadCap is the most a .bgcode head read pulls: 256 KiB (FR-88, NFR-12 as amended by PMC-09).
+	// HeadCap is the most a .bgcode head read pulls: 1 MiB (FR-88, NFR-12 as amended by
+	// PMC-11).
 	//
-	// It was 64 KiB, and the live measurement said that ceiling was too small for the layout
-	// PrusaSlicer writes. The writer puts the pictures **before** the slicer block, so a chain is
-	// file + printer + print metadata, then the thumbnails, then 20–40 KB of slicer settings, then
-	// the G-code block: 60–150 KB on the reference stick, and 7 of 659 versions fit inside 64 KiB.
-	// The 654 that did not were stored, marked and skipped, and a version skipped is never asked
-	// again — so the ceiling did not just cost keys, it cost the read. At 256 KiB every one of the
-	// 659 chains fits. It is a **ceiling, not a cost**: the read still closes at the first G-code
-	// block, so a file pays its own prefix (60–150 KB), and the whole tree is projected at about
-	// 100 MB and ten minutes of printer time rather than 43.6 MB and four (PMC-09).
-	HeadCap = 256 << 10
+	// It was 64 KiB, then 256 KiB, and each measurement said the ceiling was still smaller
+	// than the layout PrusaSlicer writes. The writer puts the pictures **before** the slicer
+	// block, so a chain is file + printer + print metadata, then the thumbnails, then the
+	// slicer settings, then the G-code block — each file's own prefix, not a fixed size. At
+	// 64 KiB 7 of 659 versions fit; at 256 KiB 445 of 661 did, and 213 of the remaining 216
+	// stopped exactly on the cap, which says their chains sit just past it. The ceiling is
+	// therefore raised to 1 MiB, four times the measured longest chain rather than a guess at
+	// the next one.
+	//
+	// It is a **ceiling, not a cost**: the read still closes at the first G-code block, so a
+	// file pays its own prefix and a tree of files that fit costs what it cost before. Only a
+	// file whose prefix is longer than the old cap is read further than it used to be, and its
+	// page then carries every key its blocks hold rather than 24 of them. A version whose
+	// prefix is longer even than this is still marked, not half-read, and is recorded as
+	// skipped with the sentence its own page shows (FR-83, PMC-08).
+	HeadCap = 1 << 20
 
 	// HeadChunk is how much a head read takes before it asks whether the block chain has
 	// already yielded what it wants. Eight kilobytes is the granularity of the early close,
@@ -48,9 +55,9 @@ const (
 //
 // It reads at most HeadCap bytes whatever happens, and it closes the body the moment a parse
 // of what has arrived reached the first G-code block, so the read costs the printer each file's
-// own metadata prefix (60–150 KB on the measured stick) of a file that may be 150 MB. The
-// returned document carries no SHA-256 and no tools: those need the whole file, and this read
-// never sees it.
+// own metadata prefix (42 KB to 256 KB measured, median 177 KB) of a file that may be 150 MB.
+// The returned document carries no SHA-256 and no tools: those need the whole file, and this
+// read never sees it.
 func (c *Client) Head(ctx context.Context, filePath string, size int64, version string) (gcode.RawDocument, int64, error) {
 	uri, err := readPath(filePath)
 	if err != nil {

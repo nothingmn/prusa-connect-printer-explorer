@@ -230,7 +230,7 @@ func TestManifestEgressWithinCeilings(t *testing.T) {
 		// The data the operator approves, named one by one: the credential, the header it
 		// travels in, the requested path, the head read with the deep read off, the whole file
 		// when it is on, the picture, and the deletion of the copy.
-		for _, wanted := range []string{"username and password", "Authorization", "path", "256 KiB", ".gcode", "preview picture", "deleted"} {
+		for _, wanted := range []string{"username and password", "Authorization", "path", "1 MiB", ".gcode", "preview picture", "deleted"} {
 			if !strings.Contains(string(sends), wanted) {
 				t.Errorf("%s: sends does not name %q", entry.Option, wanted)
 			}

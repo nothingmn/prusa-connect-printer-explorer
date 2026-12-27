@@ -238,8 +238,8 @@ Magic `GCDE` at offset 0, then a file metadata block, printer and print blocks, 
 then the slicer block (a flat map of key to string, or a JSON document), then the G-code block. The order
 matters: the pictures come **before** the slicer block, so a chain is each file's own prefix and on the
 reference stick it runs from **42 KB to 256 KB, median 177 KB** — 256 KiB capturing 445 of 661 versions
-whole (PMC-09). One measured file whose chain was short still ended at offset 42,257 of 43,272,675. The
-blocks carry `printer_model`,
+whole (PMC-09), which is why the cap is 1 MiB (PMC-11). One measured file whose chain was short still
+ended at offset 42,257 of 43,272,675. The blocks carry `printer_model`,
 `filament_type` per extruder, `nozzle_diameter`, `layer_height`, filament used per extruder and
 `estimated printing time`.
 
@@ -333,7 +333,7 @@ version no longer exists is pruned at the next build.
 the file carries: for a head read, `saw_gcode` — the walk reached the first G-code block, so the slicer
 block behind the pictures has been read too; for a whole-file read, `complete`. A chain that stopped
 short has keys and does not have all of them — the 24 keys of the file, printer and print blocks are
-what a head answers for a file whose chain is longer even than the 256 KiB ceiling — which is why it is
+what a head answers for a file whose chain is longer even than the ceiling — which is why it is
 not a read. Only a whole document counts as the read of that version. A version whose document is not whole
 is not read: on the next pass the enrichment queue carries it again, its own page says the read stopped
 before the metadata was whole, and after three attempts it is recorded as skipped with that sentence
@@ -395,19 +395,22 @@ forty minutes measured**, once per file version. Both reads pause while a print 
 
 | Read | Scope | Bytes | Time | Cap |
 | --- | --- | --- | --- | --- |
-| Head | `.bgcode` only | ≤ 256 KiB, and in practice each file's own prefix: 42 KB to 256 KB, median 177 KB | ~2 s per file; 666 versions / 233 MiB / ~40 min measured for the whole pass | 256 KiB, one at a time, closed as soon as the walk reaches the G-code block; pauses while a print runs. The cap is a ceiling, not a cost — see the measurement below |
+| Head | `.bgcode` only | ≤ 1 MiB, and in practice each file's own prefix: 42 KB to 256 KB, median 177 KB | ~2 s per file; 666 versions / 233 MiB / ~40 min measured for the whole pass | 1 MiB, one at a time, closed as soon as the walk reaches the G-code block; pauses while a print runs. The cap is a ceiling, not a cost — see the measurement below |
 | Full | `.gcode`, only with `enrich_gcode_full_read` | the whole file | 383 s for 49 MB; 571 files / 10.04 GiB / ~23.4 h of printer time, ~22 days at the default | `enrich_gcode_daily_mb` per **printer** per day (default 500 MB) — each enabled printer has its own queue and its own budget (FR-110) — one at a time, paused during a print, started only when the file fits the day's remainder, and a file larger than the whole budget is skipped (FR-83); the copy is deleted immediately after extraction and the SHA-256 is taken as the bytes pass |
 
-**The head read's ceiling, measured (PMC-08, raised by PMC-09).** The writer puts the pictures between
-the print block and the slicer block, so a chain is each file's own prefix. At FR-88's original 64 KiB,
-**7 of 659 `.bgcode` versions** fit: they read 59,187–60,218 bytes, and the rest were still reading at the
-65,536-byte ceiling with only the 24 keys of the file, printer and print blocks. The ceiling is now
-**256 KiB**, which reads **445 of 661 versions whole**; their chains measure 41,782 bytes at the shortest,
-261,943 at the longest, the median at **176,930**, and the bands 7 under 64 KiB, 95 at 64–128, 172 at
-128–192 and 171 at 192–256. It stays a ceiling rather than a cost because the read still closes at the
-first G-code block. The **216** versions longer than 256 KiB are still not reads: each is asked three
-times, then marked and skipped with the sentence its page shows. The measured pass was 233 MiB and about
-forty minutes — not the 100 MB and ten minutes the first estimate projected.
+**The head read's ceiling, measured (PMC-08; raised by PMC-09 to 256 KiB and by PMC-11 to 1 MiB).** The
+writer puts the pictures between the print block and the slicer block, so a chain is each file's own
+prefix. At FR-88's original 64 KiB, **7 of 659 `.bgcode` versions** fit: they read 59,187–60,218 bytes,
+and the rest were still reading at the 65,536-byte ceiling with only the 24 keys of the file, printer and
+print blocks. At **256 KiB**, **445 of 661 versions read whole**; their chains measure 41,782 bytes at the
+shortest, 261,943 at the longest, the median at **176,930**, and the bands 7 under 64 KiB, 95 at 64–128,
+172 at 128–192 and 171 at 192–256. That pass left **216** versions longer than 256 KiB — 213 of them
+stopped exactly on the cap, which says their chains sit just past it — so the ceiling is now **1 MiB**.
+It stays a ceiling rather than a cost because the read still closes at the first G-code block: a file
+whose prefix already fitted costs exactly what it cost before, and only the files the old cap cut are
+read further. A version longer even than 1 MiB is still not a read: it is asked three times, then marked
+and skipped with the sentence its page shows. The 256 KiB pass measured 233 MiB and about forty minutes —
+not the 100 MB and ten minutes the first estimate projected.
 
 **The full read is best effort by design**: it is off unless the operator enables it, it stops at its
 daily budget and resumes at the next window, it remembers which file versions it completed so a
@@ -555,9 +558,9 @@ a listing entry, no content hash, and HTTP Range refused. Serves at about 128 KB
 afterwards. Its address is a private LAN address and is deliberately not written here: this repository
 is public, and the port and the behaviour are what the design depends on.
 
-**Inside the files.** A `.bgcode` file's metadata block chain is 60–150 KB on the reference stick
+**Inside the files.** A `.bgcode` file's metadata block chain is 42–256 KB on the reference stick
 (magic `GCDE` at 0, the file/printer/print blocks, then the pictures, then the slicer block), so a
-256 KiB head read captures the map and closes at the G-code block behind it. A
+1 MiB head read captures the map and closes at the G-code block behind it. A
 PrusaSlicer 2.9.x `.gcode` file's head is `; generated by …` plus thumbnails, 71,344 bytes on a measured
 155 MB file, and everything useful sits in the last ~16.6 KB.
 
