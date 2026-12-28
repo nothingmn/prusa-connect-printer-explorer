@@ -65,6 +65,14 @@ const (
 	EmptyRetryAfter = 2 * time.Second
 	// EmptyAttempts is how many times one folder is tried in one pass.
 	EmptyAttempts = 3
+	// EchoWindow is how long after this module read a folder the host's own
+	// files.changed frame for that read is treated as the echo of it and not a
+	// reason to read it again. A host answers a held listing with its cache and
+	// still announces the folder as changed when the read lands, so without this
+	// every read of every folder queued the same folder again for ever — one read
+	// a second across the whole tree, about 1,900 log lines an hour on the live
+	// instance, with the index complete and nothing changed.
+	EchoWindow = 5 * time.Second
 	// SweepEvery is how long after a completed pass the daily sweep runs.
 	SweepEvery = 24 * time.Hour
 	// BackoffFloor and BackoffCeiling bound the per-printer backoff.
@@ -203,6 +211,10 @@ type printerWork struct {
 	// waiting is a folder whose read answered empty: it is retried after EmptyRetryAfter,
 	// up to EmptyAttempts times, and then queued for the next pass.
 	waiting *deferred
+
+	// readAt is when this module last read each folder, which is what EchoWindow is
+	// measured on: an announcement inside the window is the echo of that read.
+	readAt map[string]time.Time
 
 	attempts int
 	backoff  time.Duration
@@ -484,9 +496,15 @@ func (s *Scheduler) QueueFolder(printerID, folder string) {
 
 	absent := false
 
+	echo := false
+
 	if known {
 		printing = work.printing
 		absent = work.doc.Storage != index.StorageMounted || work.mount == ""
+
+		if at, ok := work.readAt[folder]; ok && s.now().Sub(at) < EchoWindow {
+			echo = true
+		}
 
 		if printing && folder != "" {
 			work.dirty[folder] = true
@@ -502,7 +520,7 @@ func (s *Scheduler) QueueFolder(printerID, folder string) {
 	// one of them, and the host announces a folder again for each deferral, which is the
 	// loop the read root below exists to leave. The scheduler's own root probe recovers the
 	// mount, and a mounted storage re-queues the pass, so the announcement is dropped here.
-	if absent {
+	if absent || echo {
 		return
 	}
 
@@ -997,6 +1015,16 @@ func (s *Scheduler) execute(ctx context.Context, one job) bool {
 
 	s.mu.Lock()
 	s.inflight--
+
+	if one.folder != "" {
+		if work, ok := s.printers[one.printerID]; ok {
+			if work.readAt == nil {
+				work.readAt = map[string]time.Time{}
+			}
+
+			work.readAt[one.folder] = s.now()
+		}
+	}
 	s.mu.Unlock()
 
 	if s.sampling != nil {

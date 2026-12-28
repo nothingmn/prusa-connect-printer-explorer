@@ -560,8 +560,10 @@ func TestEmptyAnswerIsDeferred(t *testing.T) {
 	}
 
 	// The folder now answers nothing, which is a deferred read rather than a completion. The event
-	// that asks for it is the same one a files.changed frame carries.
+	// that asks for it is the same one a files.changed frame carries, and it arrives outside the
+	// echo window of the read that just landed.
 	held.devices.answer(printerA, "usb")
+	held.advance(EchoWindow + time.Second)
 	held.QueueFolder(printerA, "usb")
 
 	for attempt := 1; attempt <= EmptyAttempts; attempt++ {
@@ -1055,6 +1057,7 @@ func TestFolderReplacedWholesale(t *testing.T) {
 	// The folder now holds one file: the other is gone, and no timestamp comparison keeps it.
 	held.devices.answer(printerA, "usb", fileAt("usb/b.gcode", "b.gcode", 10))
 
+	held.advance(EchoWindow + time.Second)
 	held.QueueFolder(printerA, "usb")
 	held.tick(t)
 
@@ -1223,5 +1226,38 @@ func TestStorageAbsentRecoversByRootProbe(t *testing.T) {
 
 	if got := len(held.snapshot(t, printerA).Files); got != 1 {
 		t.Fatalf("the recovered pass published %d files, want one", got)
+	}
+}
+
+// TestAnOwnReadEchoDoesNotQueueTheFolderAgain is the quieter half of the 2026-12-27
+// incident: the host announces every folder this module reads as changed, so without an
+// echo window each read queued the same folder again and the scheduler read the whole tree
+// once a second for ever (about 1,900 log lines an hour on the live instance).
+func TestAnOwnReadEchoDoesNotQueueTheFolderAgain(t *testing.T) {
+	held := newScheduler(t, printerA)
+
+	held.mount(printerA, oneUSB())
+	held.devices.answer(printerA, "usb", fileAt("usb/a.gcode", "a.gcode", 10))
+
+	held.tick(t)
+	held.tick(t)
+
+	before := held.devices.files
+
+	// The host's frame for the read that just landed arrives inside the window.
+	held.QueueFolder(printerA, "usb")
+	held.tick(t)
+
+	if got := held.devices.files; got != before {
+		t.Fatalf("the echo of the module's own read queued the folder again: %d reads, want %d", got, before)
+	}
+
+	// After the window an announcement is a change worth reading.
+	held.advance(EchoWindow + time.Second)
+	held.QueueFolder(printerA, "usb")
+	held.tick(t)
+
+	if got := held.devices.files; got == before {
+		t.Fatal("an announcement after the echo window was ignored")
 	}
 }

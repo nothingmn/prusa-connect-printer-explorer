@@ -3,6 +3,7 @@ package walk
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/prusa3d/prusa-connect/sdk/deviceapi"
 
@@ -57,7 +58,11 @@ func TestAPassEndsWhenTheHostKeepsAnnouncing(t *testing.T) {
 		t.Fatalf("folders = %d, want 2", got)
 	}
 
-	// The announcements were not dropped: the pass that followed reads the folder again.
+	// An announcement outside the echo window is not dropped: the pass that follows
+	// reads the folder again.
+	held.advance(EchoWindow + time.Second)
+	held.QueueFolder(printerA, "usb")
+
 	if !held.tick(t) {
 		t.Fatal("the announced folder was never read by the following pass")
 	}
@@ -110,7 +115,9 @@ func TestTheFollowingPassReadsWhatWasAnnounced(t *testing.T) {
 		t.Fatal("the mount read did not run")
 	}
 
-	// The mount has now been read in this pass, and the host says it changed.
+	// The mount has now been read in this pass, and later the host says it changed: an
+	// announcement outside the echo window is a change worth a read.
+	held.advance(EchoWindow + time.Second)
 	held.QueueFolder(printerA, "usb")
 
 	held.advance(Spacing)
