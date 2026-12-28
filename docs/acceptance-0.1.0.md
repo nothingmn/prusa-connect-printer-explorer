@@ -24,7 +24,7 @@ folder and file and answered every count correctly, but `/files` still reported 
 the host kept announcing the folders of its own walk (AC-1) — nothing was missing from the index, the flag
 was what was wrong; and the `.bgcode` head read stored a document but parsed only 1–2 keys off this
 printer's files, so the slicer settings the module exists to show were not on the page (AC-13, AC-14,
-AC-30 — closed for the files whose chain the 64 KiB head reaches, §5).
+AC-30 — first closed in §5 for the files whose chain the 64 KiB head reaches; superseded in scope by §7.1 and §7.7: at the 1 MiB ceiling 661 of 667 `.bgcode` versions read whole).
 
 **Mount and ids used in the cells below.**
 `M=http://10.0.0.160:8080/api/v1/modules/com.github.aux.nothingmn.prusa-connect-printer-explorer`,
@@ -44,8 +44,8 @@ AC-30 — closed for the files whose chain the 64 KiB head reaches, §5).
 | AC-10 | Start Print from a row and from the details page both confirm, send nothing on Cancel, state the printer's own answer on confirm, and one confirmation sends one command. | **Tested by test only, deliberately — no print was started.** `TestPrintReadBack`, `TestPrintViewerIsRefused`, and `print_test.go`'s nonce, stale-confirmation and guard tests (`--- PASS`). Observed live: `GET /file` for a `.gcode` answers `"printable": {"allowed": true, "confirmation": {"nonce": "AAAAAGswSQPc…", "expires_at": …}}`, which is the confirmation half of the row. | 2026-12-26 |
 | AC-11 | With the grant withdrawn, the screen names the printer, shows the paste-ready request, and disables the print action with that reason. | **Not run**: withdrawing the grant changes the operator's live authorisation, and the page half needs a browser. | 2026-12-26 |
 | AC-12 | A release cut from a `v*` tag installs, and the bundle at `/api/v1/modules/{namespace}/ui/<entry>` answers 200 with its bytes. | The release was built from a clean `git archive HEAD` of `846539f` (**no tag** — see §3) and installed with `module add -approve -from /config/config.d/pex-release-846539f github.com/nothingmn/prusa-connect-printer-explorer@0.1.0`, which answered `checksums 10 files verified against checksums.txt`. `curl -s "$M/ui/ui/index.js"` → **200, 111,768 bytes**, `sha256: a9fd8e442634f694df9ee5e622cff85cf1c0c5e607bbe8746ddc141df95cee6a` — equal to the committed `ui/dist/ui/index.js` and to the release's own `checksums.txt`. `$M/ui/index.js` answers 404, which is the mount prefix plus the manifest's `entry: ui/index.js`. | 2026-12-26 |
-| AC-13 | With the head read on, a `.bgcode` gains material, nozzle, layer height, model and duration inside 64 KiB; with the deep read off, the full-read request and byte counters are unchanged and no raw document exists for that version. | **Closed, §5.3 and §5.4.** `GET /file` for `usb/fence/two_algiz_0.4n_0.2mm_PETG_MK4IS_20h42m.bgcode` answers `config_state: "head"`, `config_keys: 388`, `printer_model: "MK4IS"`, `filament_type: "PETG"`, `nozzle_diameter: "0.4"`, `layer_height: "0.2"`, `filament used [g]: "581.15"`, `estimated printing time (normal mode): "20h 42m 21s"` — every one off the printer's own bytes, where §4.7's five came off the file name. The head read that produced it was **59,187 bytes**, inside the 64 KiB cap; the pass was 1,938 requests and 127,008,768 bytes. With `enrich_gcode_full_read false`, `"full": {"requests": 0, "bytes": 0}`. **What the row also records:** 7 of the 659 `.bgcode` versions on this stick have a chain that fits the cap and the other 652 were re-read and skipped with `the read stopped before the file's metadata was whole` — the ordering measurement in §5.4, which is the operator's decision and not a closed criterion. The two earlier defects in this row (no version on the document, one or two keys a read) are fixed: §4.7 and §5.5. | 2026-12-27 |
-| AC-14 | After a deep read the details page groups the slicer configuration and every key in the block appears on the page or in the everything-else table. | **Closed, §5.3.** The same answer carries `slicer.state: "head"`, `slicer.keys: 388`, eight groups (`adhesion` 4, `filament` 10, `layers` 8, `multi` 3, `speed` 7, `supports` 5, `surface` 5, `temperatures` 6 = 48 keys) and **340 keys in `everything_else`** — 388 in all, which is the number `config_keys` carries, so no key of the block is dropped. `TestEveryKeyLandsSomewhere` (`--- PASS`) holds the grouping itself. The same holds for `usb/rob/cable_box/lid_2_0.4n_0.2mm_PLA_MK4IS_2h59m.bgcode` (388 keys). **Scoped to the seven files whose chain the head read reaches**: a file whose chain is longer than 64 KiB has no slicer block to group, and its page says why (§5.4). | 2026-12-27 |
+| AC-13 | With the head read on, a `.bgcode` gains material, nozzle, layer height, model and duration inside 64 KiB; with the deep read off, the full-read request and byte counters are unchanged and no raw document exists for that version. | **Closed, §5.3 and §5.4; scope superseded by §7.1/§7.7** (at 1 MiB, 661 of 667 versions whole). `GET /file` for `usb/fence/two_algiz_0.4n_0.2mm_PETG_MK4IS_20h42m.bgcode` answers `config_state: "head"`, `config_keys: 388`, `printer_model: "MK4IS"`, `filament_type: "PETG"`, `nozzle_diameter: "0.4"`, `layer_height: "0.2"`, `filament used [g]: "581.15"`, `estimated printing time (normal mode): "20h 42m 21s"` — every one off the printer's own bytes, where §4.7's five came off the file name. The head read that produced it was **59,187 bytes**, inside the 64 KiB cap; the pass was 1,938 requests and 127,008,768 bytes. With `enrich_gcode_full_read false`, `"full": {"requests": 0, "bytes": 0}`. **What the row also records:** 7 of the 659 `.bgcode` versions on this stick have a chain that fits the cap and the other 652 were re-read and skipped with `the read stopped before the file's metadata was whole` — the ordering measurement in §5.4, which is the operator's decision and not a closed criterion. The two earlier defects in this row (no version on the document, one or two keys a read) are fixed: §4.7 and §5.5. | 2026-12-27 |
+| AC-14 | After a deep read the details page groups the slicer configuration and every key in the block appears on the page or in the everything-else table. | **Closed, §5.3.** The same answer carries `slicer.state: "head"`, `slicer.keys: 388`, eight groups (`adhesion` 4, `filament` 10, `layers` 8, `multi` 3, `speed` 7, `supports` 5, `surface` 5, `temperatures` 6 = 48 keys) and **340 keys in `everything_else`** — 388 in all, which is the number `config_keys` carries, so no key of the block is dropped. `TestEveryKeyLandsSomewhere` (`--- PASS`) holds the grouping itself. The same holds for `usb/rob/cable_box/lid_2_0.4n_0.2mm_PLA_MK4IS_2h59m.bgcode` (388 keys). **Scope at the time: the seven files whose chain the 64 KiB head reached; superseded by §7.1** — at 1 MiB 661 of 667 versions read whole, 388 keys each, and the six that are not read answer `the printer has no such path` (§7.7). | 2026-12-27 |
 | AC-15 | The deep read stops at its daily budget, resumes after a restart without re-reading, never runs during a print, and an unread file says so on its page. | Budget and restart: `enrich_gcode_daily_mb 500`; with the read switched off, `"full": {"requests": 0}`; `raw_documents` and the queue survived every restart (each start logged `loaded from disk: 1248 files, 341 folders` and no completed version was read twice). **A defect was found here and fixed**: one 90 MB `.gcode` the printer could not deliver inside the client's deadline was asked for three times — 38 requests, 102 MB, nothing stored — and starved the walk to three folder reads a minute; `TestAFullReadThePrinterCannotFinishIsNotRetried` now holds it to one ask. An unread file says so: `config_state "none"`, `groups_note.sha256: "not computed: the file has not been read to the end"`. Pause-during-print is `TestNoReadWhilePrinting` (test-only; nothing printed). | 2026-12-26 |
 | AC-16 | A deep read leaves nothing behind, an interrupted download leaves no partial file after the next start, and a recorded SHA-256 equals an independent hash of the same file. | The temporary slot held exactly one `download-*.part` while a read was in flight and nothing else; `TestTempFileRemovedOnEveryPath` covers success, 404, a truncated read and a cancelled context (`--- PASS`); the store sweeps a leftover at every start. **An independent SHA-256 of a file on the stick was not taken** — that needs the PrusaLink credentials outside the module, which this session does not hold. | 2026-12-26 |
 | AC-17 | With PrusaLink configured a viewer sees the preview in the grid and on the details page; without it the operator sees it and the viewer sees the reason placeholder; an invisible printer's `/thumbnail` answers byte-identically to a nonexistent one; no image bytes on disk. | Measured with PrusaLink configured: `GET "$M/thumbnail?printer=$P&path=usb/lori/box/…bgcode"` → **`200 image/png`, 94,395 bytes, PNG magic `89504e47`**; a `.gcode` → `200 image/png`, 23,567 bytes. A firmware file with no picture → **`503 PREVIEW_UNAVAILABLE`**, not 404, because the resolve finds no entry (§9.9 step 3) — recorded, with the note in `docs/audit.md` §2 that its sentence names the *unconfigured* state. No image bytes on disk: the data directory holds only JSON and the in-flight `.part`. The viewer/operator split and the byte-identical invisible answer are `TestPictureAbsentIs404` and `TestInvisibleEqualsNonexistent` (test-only). | 2026-12-26 |
@@ -869,8 +869,17 @@ Installed 02:16 UTC on 2026-12-28 (one install, one restart, grant unchanged, he
   every new write; the existing documents are not rewritten, because a version is read once (FR-83) and
   rewriting one would assert its read happened now. Not rendered today.
 - **`full_pass_at` is null** until the first nightly generation rebuild (PMC-06) completes and swaps.
-- **No tag, release or publish**; version `0.1.0` in all four places; the whole-file `.gcode` read
-  remains off on the instance.
+- **Six `.bgcode` files cannot be head-read through PrusaLink** — their names carry `+` or
+  parentheses and PrusaLink answers `the printer has no such path` (404) for them. They share the queue
+  with five dead paths, so 6 of 667 `.bgcode` versions have no metadata document (§7.7).
+- **The `.gcode` full read was turned on by the operator** (`enrich_gcode_full_read true`,
+  `enrich_gcode_daily_mb 10240`) and **176 of 571 `.gcode` files were read whole** (380–381 keys each)
+  between 05:45 and 07:22 UTC on 2026-12-28 before the module was switched off (§7.7).
+- **The printer entered `ATTENTION`** with dialog code 13109 (steel sheet) and stayed there; the host
+  refuses folder listings while a dialog is open, and the printer refuses remote `dialog_action`
+  (`COMMAND_REFUSED_WITHOUT_REASON` for Retry, Ignore and Abort alike). A pass finishes and the
+  nightly rebuild runs once the dialog is cleared on the MK4.
+- **No tag, release or publish**; version `0.1.0` in all four places.
 
 ### 7.5 The echo loop, found the next morning
 
@@ -899,3 +908,36 @@ report folder contents while the dialog is on its screen. Nothing in the module 
 the index stands at 1,248 files / 341 folders with the storage mounted, the state is `backoff`,
 and the next probe is at most five minutes away. Clearing the dialog on the printer is what
 resumes the pass; no deploy is needed.
+
+## 8. State at the close of this document (2026-12-28 15:36 UTC)
+
+Gathered from the instance and the module's own store, not from memory:
+
+```
+printer  ATTENTION, dialog 13109 ['Retry','Ignore','Abort'], connected true
+module   resource sink:prusa-connect-printer-explorer state=disabled, enabled=false, serving=false
+         readiness ready true, serving 7 of 8 (the module is the one not serving)
+         stopped 2026-12-28T07:22:48Z: "prusa-connect-printer-explorer was asked to stop" — an
+         operator/host stop, not a crash; no failure line precedes it
+settings at the stop: enrich_gcode_full_read true, enrich_gcode_daily_mb 10240,
+         prusalink_url "http://10.0.0.114/" (sanitised by the module to 10.0.0.114)
+index    printers/07e893bb…/gen/1/index.json: 1,248 files, 341 folders, generation 1;
+         walk state backoff (attempts 25, last 07:14:51Z, reason not-answering);
+         storage mounted; connection not answering
+deep     .bgcode: 661 head-parsed, 5 + 1 (.bgc) never read (names with '+' or parentheses, PrusaLink 404)
+         .gcode:  176 full-read (380–381 keys each), 395 not yet read
+         meta documents on disk: 837 (= 661 + 176)
+budget   daily 10240 MiB, UTC day 2026-12-28; the module stopped mid-queue
+```
+
+**What this means for the remaining work.** The 5 s echo window and the root-probe recovery are
+deployed (`bc6a3ce`, `b9df838`) and proven live. The `.gcode` full tier works — 176 files read whole
+before the stop — and the 1 MiB `.bgcode` ceiling reads every file PrusaLink can name. What is left is
+operational, not code: clear the printer's dialog (13109, Retry/Ignore/Abort on the MK4 screen — the
+printer refuses remote answers), switch the module back on, let the pass finish, and let one nightly
+generation rebuild run and swap.
+
+**One observed limit on the full tier, recorded not fixed.** While the printer dialog was up, full
+reads failed with `context deadline exceeded` at the client's 20-second timeout, and reads of names
+with `+` failed as `the printer has no such path`. Both are the printer's answer, not a module fault;
+the queue keeps those items and retries after the printer answers again.

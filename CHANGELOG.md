@@ -95,7 +95,7 @@ acceptance run, and the tag is the operator's to make.
 - The rebuild trigger: `POST /reindex` queues a full pass over the printers you can
   see. `GET /status` answers the counters — files, folders, deferred folders, the
   metadata reads and their bytes — per printer and across the fleet.
-- The enrichment worker: the `.bgcode` head read capped at 256 KiB, the whole-file
+- The enrichment worker: the `.bgcode` head read capped at 1 MiB, the whole-file
   `.gcode` read streamed once under a per-printer daily budget reset at 00:00 UTC,
   the per-file ceiling skip, the pause during a print, and one temporary file deleted
   on every path.
@@ -198,7 +198,25 @@ acceptance run, and the tag is the operator's to make.
   documents keep the old zeros: a version is read once, and rewriting one would claim its
   read happened now.
 
+- **A storage state that said absent recovered by a root probe.** After a printer reboot a storage-change
+  frame could leave the mount state `absent` on an already-rooted pass, and nothing read the storage root
+  again: every folder read was deferred by the mount gate and the host's own one-a-second announcements
+  re-queued folders — 23 hours of the live instance with the index serving but nothing new read. While the
+  mount is not mounted the scheduler now probes the storage root (a real absence is bounded by the
+  per-printer backoff), a folder announcement while it is absent queues nothing, and a resync frame re-reads
+  the root first.
+- **A folder's own read echo no longer re-queues it.** The host announces a folder as changed when a read
+  of it lands, including the cache-answered reads this module makes, so every read queued the same folder
+  again: the live instance re-read the whole tree once a second (about 1,900 log lines an hour). A
+  folder-changed frame for a folder this module read in the last five seconds is dropped; one after the
+  window is read as before.
+- **A printer showing a dialog is left alone.** While the printer waits on a screen dialog the host refuses
+  folder listings; the module now logs one line, backs off (5 s, then minutes, at most every five minutes)
+  and keeps answering from its index. It never sends `core.command.dialog_action` (the firmware refuses it
+  remotely, `COMMAND_REFUSED_WITHOUT_REASON`).
+
 ### Not yet done
 
-- No tag, no GitHub release, no marketplace submission. Three of the four version
-  strings agree in the tree; the tag is cut by the operator after `docs/audit.md`.
+- No tag, no GitHub release, no marketplace submission. The three version strings in the
+tree agree (`module.yaml`, the process's literal, the newest heading here); the fourth
+is the tag, cut by the operator after `docs/audit.md`.

@@ -64,7 +64,7 @@ already carries, so a saved address and credential survive the upgrade; the rest
 | `prusalink_user`, `prusalink_password` | Its Digest credentials. The password is never stored, logged or shown: the Bridges screen says `password set` or `no password` and nothing more. |
 | `prusalink2_url` … `prusalink5_url` | Slots 2 to 5, the same rule each: one address, one printer. |
 | `prusalink2_user`, `prusalink2_password` … `prusalink5_user`, `prusalink5_password` | Their credentials. |
-| `enrich_from_prusalink` | `true` by default: read the start of each `.bgcode` for its settings (42–256 KB a file, median 177 KB, about two seconds a file). |
+| `enrich_from_prusalink` | `true` by default: read the start of each `.bgcode` for its settings (each file's own prefix, 42–256 KB, median 177 KB, read once; ceiling 1 MiB — 661 of 667 files read whole on the reference stick in about 40 minutes). |
 | `enrich_gcode_full_read` | `false` by default: download each `.gcode` once to read the settings at its end. |
 | `enrich_gcode_daily_mb` | The full read's budget per printer per day, 1 to 10240, clamped and logged. |
 
@@ -144,11 +144,11 @@ enabled     yes
 | First index of the reference tree | 341 folders, 1,248 files, ~9 min at one request a second | the index line and `/status` |
 | `device.files` per folder | median 0.38 s, worst 1.35 s; 19.5 % answered from the server's cache at ~6 ms | this table |
 | A nightly rebuild | a second generation built beside the live one, served from the live one until the swap; two generations on disk, everything older pruned | the count line's `rebuilding`, `/status` |
-| Head read (`.bgcode`) | 666 versions, each its own prefix (42–256 KB, median 177 KB), 233 MiB and ~40 min in total; at the old 256 KiB ceiling 445 read whole and 216 were over it, so the cap is 1 MiB | `enrich_from_prusalink`'s summary, the tier line |
+| Head read (`.bgcode`) | 667 versions: **661 read whole** at the 1 MiB ceiling (388 config keys each, median 379); 6 refused by name through PrusaLink (names carrying `+` or parentheses answer "the printer has no such path"). The 256 KiB pass read 445 whole and cost 233 MiB / ~40 min; the 1 MiB re-read of the 216 it cut cost 219 requests / 69 MB | `enrich_from_prusalink`'s summary, the tier line |
 | Full read (`.gcode`) | 571 files, 10.04 GiB, ~23.4 h of printer time, ~22 days at 500 MB/day | `enrich_gcode_full_read`'s summary, the Bridges screen |
 | The largest file | 690.8 MiB: ~90 min of the one temporary slot, 1.4 days of budget | the file's own page |
 | A bridge's daily budget | 1 to 10240 MiB per slot per day, clamped on save, shared by the whole-file read | the Bridges screen |
-| Memory | 64 MiB declared; **26.0 MiB resident measured** at one printer and 1,248 files | NFR-1, §6.4 |
+| Memory | 64 MiB declared; **26.5 MiB resident measured** (27,116 kB, 2026-12-28) at one printer and 1,248 files | NFR-1, §6.4 |
 | Disk | under 1 MB of index per printer per generation; one raw document of 200–400 keys per read version | NFR-13 |
 | Temporary space | one file at a time, deleted immediately, refused unless 2× its size is free | NFR-14 |
 
@@ -178,10 +178,23 @@ The two name lists are **data**: a material or a model the module has never seen
 is in the list, with no release. Nothing else is kept: a downloaded file is deleted the moment its
 metadata has been extracted, and a copy left behind by an interruption is removed at the next start.
 
+## When the printer misbehaves
+
+- **A folder's own read echo is not a change.** The host announces a folder as changed when a read of it
+  lands, including the cache-answered reads this module makes; an announcement inside five seconds of the
+  module's own read of that folder is dropped, so the module never re-reads the tree on an echo.
+- **A storage that is not mounted is probed, not assumed gone.** While `storage` is not `mounted` the
+  scheduler reads the storage root again instead of handing out folders the mount gate would refuse, and
+  per-printer backoff bounds the retries; announcements queue nothing until the mount is back.
+- **A printer waiting on its own dialog is left alone.** While the printer shows a dialog (for example
+  `Steel sheet not detected`) the host refuses folder listings; the module keeps serving the index
+  unchanged, retries at most every five minutes, and never answers a dialog — this firmware refuses
+  `core.command.dialog_action` remotely for it.
+
 ## What it never does
 
 - No download, delete, rename, move, upload or copy — no button, no route, no keyboard shortcut.
-- No pause, stop, resume, tune or send-g-code. One print start is the only command.
+- No pause, stop, resume, tune, send-g-code or dialog answer. One print start is the only command.
 - No connection anywhere except the five PrusaLink addresses you type, on port 80, and only to a slot
   that is switched on.
 - No write to its own settings: an address, a username and a password are yours to type in the settings
@@ -195,8 +208,8 @@ metadata has been extracted, and a copy left behind by an interruption is remove
 
 The browser bundle lives in `ui/` — the two-pane Explorer and the file details page, Svelte 5 and
 `@prusa/connect-ui` — and is **committed built**, so what the host serves is what the source compiles
-to: `ui/dist/ui/index.js` and `ui/dist/ui/locales/en.json`. There are two hash routes, `#/` for the
-Explorer and `#/details?printer=<id>&path=<path>` for one file.
+to: `ui/dist/ui/index.js` and `ui/dist/ui/locales/en.json`. There are three hash routes, `#/` for the
+Explorer, `#/details?printer=<id>&path=<path>` for one file and `#/bridges` for the Bridges screen.
 
 To check the host is serving it, ask for the entry the manifest names:
 

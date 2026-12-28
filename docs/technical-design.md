@@ -99,7 +99,7 @@ prusa-connect-printer-explorer/
 ├── go.mod                     module github.com/nothingmn/prusa-connect-printer-explorer, go 1.26,
 │                              replace of the sdk with ./.core/sdk; no go.sum (a directory replace is never fetched)
 ├── main.go                    handshake, method set, settings, start-up order
-├── routes.go                  the ten registrations and the one mutating wrapper
+├── routes.go                  the twelve registrations (ten paths) and the one mutating wrapper
 ├── access.go                  the caller-check helper and the three per-principal caches
 ├── faults.go                  every fault code this module answers with
 ├── views.go                   the answer shapes (the JSON the bundle reads)
@@ -116,7 +116,7 @@ prusa-connect-printer-explorer/
 ├── *_test.go                  one file per handler, plus wire_test.go (the fake host) and
 │                              declared_test.go (the source-walking gates)
 ├── module.yaml                §3
-├── openapi.json               3.1 fragment, nine paths, ten operations
+├── openapi.json               3.1 fragment, ten paths, twelve operations
 ├── README.md                  what it is, install, the numbered grant step, the cost table
 ├── CHANGELOG.md               newest heading is `## 0.1.0`
 ├── LICENSE                    MIT
@@ -152,7 +152,7 @@ prusa-connect-printer-explorer/
     └── src/
         ├── index.ts           defineModule + register.page
         ├── host.ts, api.ts, router.ts, format.ts, styles.css
-        ├── shell.svelte       the page frame and the two hash routes
+        ├── shell.svelte       the page frame and the three hash routes
         ├── explorer.svelte    the two panes
         ├── printers.svelte    band A: the list, the enabled switch, the index line
         ├── live.svelte        bands B and C, five states
@@ -269,7 +269,7 @@ ui:
 **Every non-empty default is quoted, and that is not cosmetic.** `manifest.readOption` reads `default`
 with `text()`, which requires a string: an unquoted `true`, `false` or `500` is a YAML bool or int and the
 file is refused — *"options[4].default is true or false, expected text"* — before any other gate runs.
-The three quoted defaults above parse, and the seven options, `permissions`, `checks`, `egress`, `ui` and
+The three quoted defaults above parse, and the nineteen options, `permissions`, `checks`, `egress`, `ui` and
 `needs` decode as intended (verified with the SDK's own `manifest.Parse` against this file).
 `TestManifestParses` (§15.1) runs that same parser on the shipped `module.yaml` in CI, so a mistyped key
 or an unquoted default fails in a minute instead of at `module add`.
@@ -293,7 +293,7 @@ absent; the fifth is the design's own read, under the same `observe` permission 
 | `license` | `MIT` | `LICENSE` beside it |
 | `title`, `summary`, `codeowner`, `issue_tracker`, `lifecycle` | catalogue text | `main.go` `repository` const is the issue tracker without `/issues` |
 | `contract_major` | `1` | `wire.ProtocolMajor` in the handshake |
-| `openapi` | `openapi.json` | the fragment's path set equals §9.1's nine paths (ten operations, since `/printers` carries two) |
+| `openapi` | `openapi.json` | the fragment's path set equals §9.1's ten paths (twelve operations, since `/printers` and `/bridges` carry two each) |
 | `platforms` | four pairs | `.github/workflows/ci.yml` builds one binary per pair read out of this file |
 | `printer` | string, default empty | `index.Set` (which printers are eligible) and `printers.go` (a printer this setting excludes cannot be switched on) |
 | `prusalink_url`, `prusalink_user`, `prusalink_password` | url, string, secret | `prusalink.New` (§11.2); the secret is read into memory and never written |
@@ -397,7 +397,7 @@ handler.
 
 | # | Package | Responsibility | Not its job |
 | --- | --- | --- | --- |
-| 1 | `main` | handshake, method set, settings, the nine routes (ten registrations), the caller-check helper, the answer shapes, fault mapping | walking, parsing, indexing |
+| 1 | `main` | handshake, method set, settings, the ten paths (twelve registrations), the caller-check helper, the answer shapes, fault mapping | walking, parsing, indexing |
 | 2 | `internal/fleet` | the host's device surface as this module uses it: list as a person, get one, files, jobs, **paged** job history, print; the visibility answer; the caller's operate answer; the module's own grant answer; a 60 s cache for each; and the per-printer last-known record (§5.5) | deciding what a printer contains |
 | 3 | `internal/store` | the data directory: paths, atomic writes, schema versions, the enabled set, the two name lists, raw documents, the temp sweep, pruning — documents and excluded printers | the meaning of a record |
 | 4 | `internal/index` | `FileRecord`, `HistoryRecord`, `FolderRecord`, `Document`, `EnrichDocument`, `Snapshot`; the name parser; the history dedupe and join; the aggregates; the atomic publish; the in-memory thumbnail hint | any I/O except through `store` |
@@ -1017,7 +1017,7 @@ resumes rather than replaying a day.
 
 ## 9. The routes
 
-### 9.1 The inventory — nine paths, ten registrations
+### 9.1 The inventory — ten paths, twelve registrations
 
 Registered on `http.ServeMux` with method patterns (Go 1.22+), relative to the mount, in `routes.go`.
 `access.go`'s `mutating(mux, pattern, action, h)` registers every non-GET pattern, so a grep for literal
@@ -1037,11 +1037,11 @@ patterns alone does not miss one (R1, R7).
 | 10 | GET | `/status` | counters, per printer and module-wide | none beyond the caller's view of those printers | `StatusAnswer` |
 
 `openapi.json` is not a registration: the host serves the fragment at `<mount>/openapi.json` (MR-13).
-The path set in the fragment is exactly the nine above, `jq '.paths|length'` is 9, and the operation count
-is 10. Both numbers go into `docs/audit.md` with the commands that produced them.
+The path set in the fragment is exactly the ten above, `jq '.paths|length'` is 10, and the operation count
+is 12. Both numbers go into `docs/audit.md` with the commands that produced them.
 
-No catch-all is registered. A request that matches none of the nine paths gets the host's own 404, and the
-bundle's two screens are hash routes inside the page (§13.2).
+No catch-all is registered. A request that matches none of the ten paths gets the host's own 404, and the
+bundle's three screens are hash routes inside the page (§13.2).
 
 ### 9.2 The caller-check helper, and the three caches (`access.go`)
 
@@ -2048,7 +2048,7 @@ written once and a reader building from §15 can count them (§19's R1–R18 tab
 else).
 
 - `TestManifestParses` — the shipped `module.yaml` through the SDK's own `manifest.Parse` with
-  `yaml.Unmarshal`: seven options with **text** defaults, `permissions`, `checks`, `egress`, `ui` and
+  `yaml.Unmarshal`: nineteen options with **text** defaults, `permissions`, `checks`, `egress`, `ui` and
   `needs` all decode; no `events:` key. It costs nothing and it catches every future key or type mistake,
   including an unquoted default (DSG-01) and an egress sentence over its ceiling (DSG-32).
 - `TestEveryMutatingRouteAsks` — source-walks every registration and refuses a non-GET pattern that is not
@@ -2280,7 +2280,7 @@ is the mapping from each rule to where the design makes it hold.
 
 | Rule | Where it is satisfied | How it is proved |
 | --- | --- | --- |
-| R1 registrations enumerated from code | §9.1 is built from `routes.go`'s ten `mux.HandleFunc` calls and one `mutating` wrapper; `openapi.json` carries the same nine paths | `grep -rnE 'mux\.HandleFunc\(' \| grep -v _test` count = `jq '.paths\|length'` = 9, operations 10; `TestInventoryMatchesRegistrations` (rows == registrations == paths + 1); `docs/audit.md` rows = 10 |
+| R1 registrations enumerated from code | §9.1 is built from `routes.go`'s twelve registrations (ten paths, `/printers` and `/bridges` carrying two each) and one `mutating` wrapper; `openapi.json` carries the same ten paths | `grep -rnE 'mux\.HandleFunc\(' \| grep -v _test` count = `jq '.paths\|length'` = 10, operations 12; `TestInventoryMatchesRegistrations` (rows == registrations == paths + 1); `docs/audit.md` rows = 12 |
 | R2 fix by class | the classes are written once: "every answer that names a device", "every answer that returns a collection", "every route that mutates", "every route that resolves a target" — §9.2's helpers are the only path to any of them | `TestFilterIsTotal`, `TestInvisibleIs404`, `TestReadsSeeCallerFleet` enumerate by shape, not by route name |
 | R3 every outbound connection declared | one dial site, `internal/prusalink`; one egress entry, §3.1 | `TestEveryDialIsDeclared` (source walk) |
 | R4 the declared space enforced where the connection is made | §11.2's two stages — shape at start, host binding on the first fleet answer and per pass — `CheckRedirect` refusing every 3xx | `TestURLValidation` (zero connections per refused form), `TestValidationOrder`, `TestRedirectRefused` |
@@ -2320,3 +2320,33 @@ device route with the caller's own session when it is not, and only a 404 after 
 larger than the whole day's budget is skipped and its page says so, and a second, smaller ceiling is a
 requirement change that nobody has asked for. *R-3, the captured guard* — closed before the build by one
 recorded live capture with its `captured_at` pinned in a test (§10.3).
+
+## Appendix A — amendments after the locked edition (PMC-09 … PMC-15)
+
+The edition this document first shipped at was amended by later operator rulings and by live findings.
+Where the body above differs from this appendix, the appendix is current:
+
+- **The head-read ceiling** (FR-88, PMC-09 → PMC-11): 64 KiB → 256 KiB → **1 MiB**. At 1 MiB, 661 of 667
+  `.bgcode` versions on the reference stick read whole (388 keys each, median 379); 6 are refused by
+  PrusaLink with `the printer has no such path` because their names carry `+` or parentheses. The 1 MiB
+  re-read of the 216 versions the 256 KiB pass had cut cost 219 requests / 69,330,334 bytes.
+- **Header-derived fields survive a folder read** (PMC-10): `filament_g`, `estimated_seconds`,
+  `material`, `layer_height_mm`, `nozzle_mm`, `printer_model`, `config_state`, `config_keys` are carried
+  on both the live index and a staged generation.
+- **A raw document names its printer and its read time** (PMC-12): `printer_id` and `read_at` set in
+  `store.WriteDoc`; documents written before this keep zeros.
+- **Storage recovery** (PMC-13, FR-124): while the mount is not `mounted`, `nextFolder` returns the root
+  read instead of a folder (bounded by per-printer backoff); `QueueFolder` drops announcements while the
+  mount is absent; `SetStorage` clears `waiting`, and `mounted` clears the cached mount and re-queues the
+  pass; a resync frame sets `rooted=false`. `TestStorageAbsentRecoversByRootProbe`.
+- **The read echo** (PMC-14, FR-123): `walk.EchoWindow = 5 s`; `execute` records `readAt[folder]` and
+  `QueueFolder` drops an announcement for a folder read inside the window.
+  `TestAnOwnReadEchoDoesNotQueueTheFolderAgain`.
+- **A printer waiting on its dialog** (PMC-15, FR-125): `LISTING_REFUSED` answers back off per printer
+  (5 s → 15 s → 60 s → 300 s); every route keeps answering from the live index; the module never sends
+  `core.command.dialog_action` — the MK4 firmware refuses it remotely with `COMMAND_REFUSED_WITHOUT_REASON`.
+- **Counts as built**: 10 paths, 12 registrations, 19 options, 5 egress entries (`why` 161/170/169/170/169,
+  `sends` 271 each), 266 Go tests, the bundle 127 kB.
+- **Live state at 2026-12-28 15:36 UTC**: module disabled by an operator stop at 07:22:48Z; index 1,248
+  files generation 1; 661 `.bgcode` head reads, 176 `.gcode` full reads (380–381 keys); printer in
+  `ATTENTION` dialog 13109. See `docs/acceptance-0.1.0.md` §8.

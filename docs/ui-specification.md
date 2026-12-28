@@ -1,4 +1,4 @@
-# UI specification — the two screens
+# UI specification — the three screens
 
 Two screens, and nothing else: the **Explorer** (the landing page — the printer list and the live view
 of one printer on the left, the results grid on the right) and the **File details** screen. Both live in

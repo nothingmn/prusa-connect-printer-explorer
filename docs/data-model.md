@@ -395,7 +395,7 @@ forty minutes measured**, once per file version. Both reads pause while a print 
 
 | Read | Scope | Bytes | Time | Cap |
 | --- | --- | --- | --- | --- |
-| Head | `.bgcode` only | ≤ 1 MiB, and in practice each file's own prefix: 42 KB to 256 KB, median 177 KB | ~2 s per file; 666 versions / 233 MiB / ~40 min measured for the whole pass | 1 MiB, one at a time, closed as soon as the walk reaches the G-code block; pauses while a print runs. The cap is a ceiling, not a cost — see the measurement below |
+| Head | `.bgcode` only | ≤ 1 MiB, and in practice each file's own prefix: 42 KB to 256 KB, median 177 KB | 661 of 667 read whole at 1 MiB (388 keys each); the 256 KiB pass cost 233 MiB / ~40 min, the 1 MiB re-read 219 requests / 69 MB | 1 MiB, one at a time, closed as soon as the walk reaches the G-code block; pauses while a print runs. The cap is a ceiling, not a cost — see the measurement below |
 | Full | `.gcode`, only with `enrich_gcode_full_read` | the whole file | 383 s for 49 MB; 571 files / 10.04 GiB / ~23.4 h of printer time, ~22 days at the default | `enrich_gcode_daily_mb` per **printer** per day (default 500 MB) — each enabled printer has its own queue and its own budget (FR-110) — one at a time, paused during a print, started only when the file fits the day's remainder, and a file larger than the whole budget is skipped (FR-83); the copy is deleted immediately after extraction and the SHA-256 is taken as the bytes pass |
 
 **The head read's ceiling, measured (PMC-08; raised by PMC-09 to 256 KiB and by PMC-11 to 1 MiB).** The
@@ -408,9 +408,14 @@ shortest, 261,943 at the longest, the median at **176,930**, and the bands 7 und
 stopped exactly on the cap, which says their chains sit just past it — so the ceiling is now **1 MiB**.
 It stays a ceiling rather than a cost because the read still closes at the first G-code block: a file
 whose prefix already fitted costs exactly what it cost before, and only the files the old cap cut are
-read further. A version longer even than 1 MiB is still not a read: it is asked three times, then marked
-and skipped with the sentence its page shows. The 256 KiB pass measured 233 MiB and about forty minutes —
-not the 100 MB and ten minutes the first estimate projected.
+read further. **At 1 MiB the pass read 661 of 667 `.bgcode`/`.bgc` versions whole** — every one that has a usable path
+through PrusaLink, 388 configuration keys each, median 379. It cost **219 requests and 69,330,334 bytes**
+(the 216 versions the 256 KiB pass had cut). **Six files were not read**: their names carry `+` or
+parentheses (`color_middle_+4.2_…`, `rims_car+wheel+v1_2_…`, `hard-hat-hanger-for-2019-ram-1500-v2(1)_…`)
+and PrusaLink answers `the printer has no such path` (404) for them, so the version is recorded as skipped
+with that sentence and stays in the queue as a dead path. A version longer even than 1 MiB would still be
+asked three times, marked and skipped; none on this stick is. The 256 KiB pass measured 233 MiB and about
+forty minutes — not the 100 MB and ten minutes the first estimate projected.
 
 **The full read is best effort by design**: it is off unless the operator enables it, it stops at its
 daily budget and resumes at the next window, it remembers which file versions it completed so a

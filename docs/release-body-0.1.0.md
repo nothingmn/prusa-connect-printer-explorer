@@ -27,7 +27,7 @@ picture, and it is one address per printer.
 
 ## Reading a printer's files costs it time
 
-The head read of a `.bgcode` is on by default and costs about 64 KiB and a third of a second a file.
+The head read of a `.bgcode` is on by default: it reads each file's own prefix (42–256 KB, median 177 KB; ceiling 1 MiB) and closes at the G-code block — 661 of 667 files on the reference stick read whole, about 40 minutes for the pass.
 The whole-file read of a `.gcode` is **off** until you turn it on: on the tree this was measured
 against it is 571 files and about 10 GiB, roughly 23 hours of the printer's own time at 128 KB/s, so
 it runs in the background under a daily budget and pauses while a print is running.

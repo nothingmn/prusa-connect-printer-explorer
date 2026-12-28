@@ -90,16 +90,15 @@ part of the fault's published text and a wording change is a release of its own.
 
 ---
 
-## 3. One row per registration — ten
+## 3. One row per registration — twelve
 
-The table the module registers is `routes.go`'s `table()`; `openapi.json` describes the same nine
-paths. The counts, produced from the tree and from the fragment:
+The table the module registers is `routes.go`'s `table()`: twelve registrations over ten paths (`/printers` and `/bridges` carry a GET and a POST); `openapi.json` describes the same ten paths and twelve operations. The counts, produced from the tree and from the fragment:
 
 ```
 $ grep -rnE 'mux\.HandleFunc\(' --include=*.go . | grep -v _test | wc -l
 2                      # the two registration sites: routes() for a GET, mutating() for the rest
 $ python3 -c "import json;d=json.load(open('openapi.json'));p=d['paths'];print(len(p), sum(len(v) for v in p.values()))"
-9 10                   # nine paths, ten operations
+10 12                  # ten paths, twelve operations
 $ go test . -run TestInventoryMatchesRegistrations -count=1 -v
 --- PASS: TestInventoryMatchesRegistrations (0.00s)
 ```
@@ -107,21 +106,21 @@ $ go test . -run TestInventoryMatchesRegistrations -count=1 -v
 `TestInventoryMatchesRegistrations` asserts rows == registrations == `openapi.json` paths + 1, so the
 table below cannot drift from the code without a red gate.
 
-| # | Method | Path (relative to the mount) | Caller check | Live answer on the instance | Held by |
-| --- | --- | --- | --- | --- | --- |
-| 1 | GET | `/printers` | reads as the caller (`visible`) | `200`, one printer, `grant.held: true`, `index.state: walking` | `TestReadsSeeCallerFleet`, `TestFilterIsTotal` |
+| 1 | GET | `/printers` | reads as the caller (`visible`) | `200`, one printer, `grant.held: true`, `index.state: backoff` (the printer was in a dialog); `state` field served from the last-known record | `TestReadsSeeCallerFleet`, `TestFilterIsTotal` |
 | 2 | POST | `/printers` | `operate_resource` on kind `sink`, then `operate` on that device | not exercised live (would switch a printer off in the operator's instance); refusal path by test | `TestEveryMutatingRouteAsks`, `TestToggleOnlyVisible` |
-| 3 | GET | `/files` | reads as the caller; totals over the visible **and enabled** set | `200`, `total 1248`, `matched 1248`, `pages 50`, 25 rows | `TestFilterIsTotal`, `TestPageClamp` |
-| 4 | GET | `/file` | resolves the printer as the caller | `200` with name-derived material and history | `TestInvisibleEqualsNonexistent` |
-| 5 | GET | `/live` | resolves as the caller | `200`; one printer, no job (the printer is `FINISHED`) | `TestReadsSeeCallerFleet` |
-| 6 | GET | `/printer-state` | resolves as the caller | `200`; one device read | `TestReadsSeeCallerFleet` |
-| 7 | GET | `/thumbnail` | the caller's view of that printer | `200 image/png` with PrusaLink; `503 PREVIEW_UNAVAILABLE` without a picture | `TestPictureAbsentIs404` |
-| 8 | POST | `/print` | `operate_resource`, then `operate` on that device, then the state guard | not exercised live (no print was started); refusal and confirmation by test | `TestEveryMutatingRouteAsks`, `TestPrintViewerIsRefused` |
-| 9 | POST | `/reindex` | `operate_resource` | `200 {"queued":[{"id":"07e893bb-…"}],"count":1}` on the live instance | `TestReindexOnlyVisible` |
-| 10 | GET | `/status` | the caller's view of those printers | `200`, `build.version 0.1.0`, counters per printer and fleet-wide | `TestFilterIsTotal` |
+| 3 | GET | `/bridges` | reads as the caller | `200`, `count 5`, `can_change true`, slot 1 `bound` to Hermes MK4 with `password_set true`, slots 2–5 `empty`, no `suggested_host` | `TestBridgesCarriesTheCallersOwnAnswer`, `TestInvisibleEqualsNonexistent` |
+| 4 | POST | `/bridges` | `operate_resource`, then `operate` on the bound printer | exercised live once during acceptance (`daily_mb` 600 → restored 500) and through the page control | `TestEveryMutatingRouteAsks`, `TestBridgesCarriesARefusedAddressAsAValue` |
+| 5 | GET | `/files` | reads as the caller; totals over the visible **and enabled** set | `200`, `total 1248`, `matched 1248`, `pages 50`, 25 rows; index block `building false`, `generation 1`, `deferred_folders 0` | `TestFilterIsTotal`, `TestPageClamp` |
+| 6 | GET | `/file` | resolves the printer as the caller | `200`, e.g. `Both.bgcode`: `config_state head`, `config_keys 388`, `material FLEX`, `filament_g 107.36`, `estimated_seconds 29830` | `TestInvisibleEqualsNonexistent` |
+| 7 | GET | `/live` | resolves as the caller | `200`; band B only (printer record, job, file identity) | `TestReadsSeeCallerFleet`, `TestLiveNeverReadsTheRawDoc` |
+| 8 | GET | `/printer-state` | resolves as the caller | `200`; `{"state":"IDLE","read_at":"…"}` — one device read | `TestReadsSeeCallerFleet` |
+| 9 | GET | `/thumbnail` | the caller's view of that printer | `200 image/png` with PrusaLink (21–94 KB measured); `503 PREVIEW_UNAVAILABLE` without a picture; host fallback for the bundle | `TestPictureAbsentIs404` |
+| 10 | POST | `/print` | `operate_resource`, then `operate` on that device, then the state guard | not exercised live (no print was started); refusal and confirmation by test | `TestEveryMutatingRouteAsks`, `TestPrintViewerIsRefused` |
+| 11 | POST | `/reindex` | `operate_resource` | `200 {"queued":[{"id":"07e893bb-…"}],"count":1}` on the live instance | `TestReindexOnlyVisible` |
+| 12 | GET | `/status` | the caller's view of those printers | `200`, `build.version 0.1.0`, counters per printer and fleet-wide | `TestFilterIsTotal` |
 
 `openapi.json` is not a registration: the host serves the fragment at `<mount>/openapi.json`, and the
-core's own log confirms it (`paths=9`).
+core's own log confirms it (`paths=10`).
 
 ---
 
@@ -129,16 +128,16 @@ core's own log confirms it (`paths=9`).
 
 Run from the tree as it will be tagged, in the pinned container
 (`golang:1.26.11`, `--user $(id -u):$(id -g)`, `CGO_ENABLED=0`), `go test ./... -count=1 -v`:
-**199 tests, 0 failures.** The table names the check for each rule and quotes its own line.
+**266 tests, 0 failures.** The table names the check for each rule and quotes its own line.
 
 | Rule | Where it is satisfied | Named check | Output |
 | --- | --- | --- | --- |
-| R1 registrations enumerated from the code | `routes.go` `table()` (ten rows), `openapi.json` (nine paths, ten operations) | `TestInventoryMatchesRegistrations` | `--- PASS` (0.00s); counts `2` registration sites, `9` paths, `10` operations |
+| R1 registrations enumerated from the code | `routes.go` `table()` (twelve rows), `openapi.json` (ten paths, twelve operations) | `TestInventoryMatchesRegistrations` | `--- PASS` (0.00s); counts `2` registration sites, `10` paths, `12` operations |
 | R2 fixed by class, not by route | `access.go`'s helpers are the only path to a device answer, a collection, a mutation or a target resolution | `TestFilterIsTotal`, `TestInvisibleEqualsNonexistent`, `TestReadsSeeCallerFleet` | `--- PASS` each (0.07s) |
-| R3 every outbound connection declared | one dial site, `internal/prusalink`; one `egress` entry keyed on `prusalink_url` | `TestEveryDialIsDeclared` | `--- PASS` (0.13s) |
+| R3 every outbound connection declared | one dial site, `internal/prusalink`; five `egress` entries, one keyed on each slot's `_url` option | `TestEveryDialIsDeclared`, `TestManifestParses` | `--- PASS` |
 | R4 the declared space enforced where the connection is made | `prusalink.ValidateURL` at start, host binding per pass, `CheckRedirect` refusing every 3xx | `TestURLValidation`, `TestValidationOrder`, `TestRedirectRefused`, `TestForeignHostIsRefused` | `--- PASS` each |
-| R5 `sends` names the data | design §3.3 vs the reads in §11: credentials and header, the path, the bytes, the picture, the deletion | `TestManifestEgressWithinCeilings` (length), design §3.3 (content) | `module.yaml:74: why 161 characters, ceiling 200: ok` / `module.yaml:75: sends 272 characters, ceiling 300: ok` |
-| R6 every declared cap enforced | 64 KiB head, 25 rows, one temporary file, the per-printer daily budget | `TestHeadReadStopsAtBlock`, `TestPageClamp`, `TestBudgetPerPrinterPerDay` | `--- PASS` each |
+| R5 `sends` names the data | design §3.3 vs the reads in §11: credentials and header, the path, the bytes, the picture, the deletion | `TestManifestEgressWithinCeilings` (length), design §3.3 (content) | five entries: `why` 161/170/169/170/169 and `sends` 271 each — all within 200/300 (`scripts/manifest-ceilings.py`) |
+| R6 every declared cap enforced | 1 MiB head, 25 rows, one temporary file, the per-printer daily budget, the 5 s echo window | `TestHeadReadStopsAtBlock`, `TestPageClamp`, `TestBudgetPerPrinterPerDay` | `--- PASS` each |
 | R7 every non-GET route checks the caller and declares its action | `mutating(...)` asks `operate_resource` on `resource_kind: sink`; the per-printer right is a second question | `TestEveryMutatingRouteAsks` | `--- PASS` (0.07s) |
 | R8 every read answers as the caller | `visible(r)` and `ListParams{Principal: …}` at every call site | `TestReadsSeeCallerFleet` | `--- PASS` (0.07s) |
 | R9 invisible equals nonexistent | one `resolvePrinter`, one `PRINTER_NOT_FOUND` | `TestInvisibleEqualsNonexistent` | `--- PASS` (0.07s) |

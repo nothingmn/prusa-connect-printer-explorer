@@ -65,7 +65,7 @@ func table() []route {
 // routes is the surface this module serves, written as any Go program writes one.
 //
 // The paths carry no prefix: /files here is <mount>/files to a caller. No catch-all is registered,
-// so a request that matches none of the ten gets the host's own 404, and the bundle's two screens
+// so a request that matches none of the twelve gets the host's own 404, and the bundle's two screens
 // are hash routes inside the page rather than registrations.
 func routes() http.Handler {
 	mux := http.NewServeMux()
