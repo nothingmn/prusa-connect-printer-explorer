@@ -1184,3 +1184,44 @@ func TestAPublishDuringAReadIsNotAFatalError(t *testing.T) {
 
 	group.Wait()
 }
+
+// TestStorageAbsentRecoversByRootProbe is the live defect of 2026-12-27: after the event
+// stream broke on a printer firmware update, a storages.changed frame left the mount state
+// absent while the pass was already rooted, so every folder read was deferred by the mount
+// gate for ever and each host announcement re-queued one folder — a loop that never
+// recovered. The scheduler now probes the storage root while the mount is absent, and
+// announcements while it is absent queue nothing.
+func TestStorageAbsentRecoversByRootProbe(t *testing.T) {
+	held := newScheduler(t, printerA)
+
+	held.mount(printerA, oneUSB())
+	held.devices.answer(printerA, "usb", fileAt("usb/a.gcode", "a.gcode", 10))
+
+	held.tick(t)
+	held.tick(t)
+
+	if got := len(held.snapshot(t, printerA).Files); got != 1 {
+		t.Fatalf("the pass published %d files, want one", got)
+	}
+
+	// The stick appears to go away: a storages.changed frame with an empty list.
+	held.SetStorage(printerA, index.StorageAbsent)
+
+	// The host keeps announcing the folder while the storage is absent; that must not
+	// re-queue it into a deferral loop.
+	held.QueueFolder(printerA, "usb")
+	held.QueueFolder(printerA, "usb")
+
+	// One turn probes the storage root again, sees the mount, and re-queues the pass.
+	held.tick(t)
+	held.tick(t)
+	held.tick(t)
+
+	if got := held.snapshot(t, printerA).Storage; got != index.StorageMounted {
+		t.Fatalf("the storage state is %q after the root probe, want mounted", got)
+	}
+
+	if got := len(held.snapshot(t, printerA).Files); got != 1 {
+		t.Fatalf("the recovered pass published %d files, want one", got)
+	}
+}

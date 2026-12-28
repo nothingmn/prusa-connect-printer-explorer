@@ -482,8 +482,11 @@ func (s *Scheduler) QueueFolder(printerID, folder string) {
 
 	printing := false
 
+	absent := false
+
 	if known {
 		printing = work.printing
+		absent = work.doc.Storage != index.StorageMounted || work.mount == ""
 
 		if printing && folder != "" {
 			work.dirty[folder] = true
@@ -492,6 +495,14 @@ func (s *Scheduler) QueueFolder(printerID, folder string) {
 	s.mu.Unlock()
 
 	if !known || printing {
+		return
+	}
+
+	// While the storage is not mounted no folder read can land: the mount gate defers every
+	// one of them, and the host announces a folder again for each deferral, which is the
+	// loop the read root below exists to leave. The scheduler's own root probe recovers the
+	// mount, and a mounted storage re-queues the pass, so the announcement is dropped here.
+	if absent {
 		return
 	}
 
@@ -538,11 +549,13 @@ func (s *Scheduler) SetStorage(printerID, state string) {
 	if known {
 		work.storage = state
 		work.doc.Storage = state
+		work.waiting = nil
 
 		if state == index.StorageMounted {
 			// A storage that came back re-queues the pass: the folders it holds are read
 			// again from a root that now answers.
 			work.rooted = false
+			work.mount = ""
 			work.queue = queueAll(work.doc)
 			work.seen = map[string]bool{}
 			work.pass = nil
@@ -767,7 +780,9 @@ func (s *Scheduler) apply(one signal) {
 			work.queue = append(work.queue, one.folder)
 		}
 	default:
-		// A frame with no folder is the resync signal: re-read what this printer holds.
+		// A frame with no folder is the resync signal: re-read what this printer holds,
+		// starting at the storage root so a reconnect or a lost stream re-reads the mount
+		// as well as the folders (FR-93: the root read is the mount gate).
 		//
 		// It **adds** to the queue rather than replacing it. A resync frame arriving between the root
 		// read and the mount's own read used to wipe the mount the root had just queued, and the pass
@@ -782,6 +797,13 @@ func (s *Scheduler) apply(one signal) {
 			work.queue = append(work.queue, folder)
 			work.seen[folder] = true
 		}
+
+		// The root read comes first again: the resync is the one moment the module learns
+		// the stream was lost, and the mount it is holding may be the last thing it heard
+		// before the gap (as on the live instance, where the stream broke on a printer's
+		// firmware update and the mount state said absent for a day).
+		work.rooted = false
+		work.waiting = nil
 	}
 }
 
@@ -921,6 +943,16 @@ func (s *Scheduler) sweepIfDue(work *printerWork, now time.Time) {
 // nextFolder answers the next folder of one printer: a deferred retry first, then the
 // storage root, then the queue.
 func nextFolder(work *printerWork) (job, bool) {
+	// The mount gate: while the storage this pass read is not mounted, no folder read can
+	// land. Probe the storage root again instead of deferring folders for ever — the root
+	// read is what refreshes the mount, and its failure carries the per-printer backoff so
+	// a printer that really has no storage is asked minutes apart and never in a loop.
+	if work.doc.Storage != index.StorageMounted || work.mount == "" {
+		work.waiting = nil
+
+		return job{printerID: work.id, root: true}, true
+	}
+
 	if work.waiting != nil {
 		return job{printerID: work.id, folder: work.waiting.folder}, true
 	}
