@@ -871,3 +871,31 @@ Installed 02:16 UTC on 2026-12-28 (one install, one restart, grant unchanged, he
 - **`full_pass_at` is null** until the first nightly generation rebuild (PMC-06) completes and swaps.
 - **No tag, release or publish**; version `0.1.0` in all four places; the whole-file `.gcode` read
   remains off on the instance.
+
+### 7.5 The echo loop, found the next morning
+
+At 05:16 UTC on 2026-12-28 the log was writing about 350 lines in ten minutes — one
+`folder "…" changed on the printer, so it is queued for a read` a second across the whole tree,
+with the index idle, 1,248 files unchanged and no error line. The cause: the host announces a
+folder as changed when a read of it lands, **including the reads this module makes from the
+host's cache**, so every read queued the same folder again and the scheduler re-read the whole
+tree once a second, for ever (about 1,900 lines an hour since the fix of §7.3).
+
+Commit `bc6a3ce`: `QueueFolder` ignores a folder-changed frame for a folder this module read in
+the last five seconds (`EchoWindow`); an announcement after the window is queued as before, and
+the tests that simulate a host announcement now advance the clock past the window.
+`TestAnOwnReadEchoDoesNotQueueTheFolderAgain` fails on the code before the guard and passes
+after. Installed 05:19 UTC, one restart: the recovery pass started (341 folders queued) and the
+log rate fell from ~350 lines per ten minutes to **0–1 lines a minute**.
+
+### 7.6 The printer's own ATTENTION dialog blocks folder reads
+
+During that pass the module logged `did not answer (fleet: read usb/fence/models … deviceapi:
+the host could not answer)` and backed off 5 s → 1 min → 5 min. The host's own answer explains
+it: `GET /api/v1/devices/<id>/files?path=usb%2Ffence` carries
+`fault.code: core.printer/LISTING_REFUSED`, and the device is in `/state: ATTENTION` with a
+dialog open (`/dialog/code: 13109`, buttons Retry / Ignore / Abort) — the printer refuses to
+report folder contents while the dialog is on its screen. Nothing in the module is wrong here:
+the index stands at 1,248 files / 341 folders with the storage mounted, the state is `backoff`,
+and the next probe is at most five minutes away. Clearing the dialog on the printer is what
+resumes the pass; no deploy is needed.
