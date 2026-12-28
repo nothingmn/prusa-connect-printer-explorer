@@ -797,3 +797,77 @@ documents were edited to the census in §6.4 rather than left to age:
   `config_keys: 24`, `material: FLEX`, `filament_g: 4.31` — the partial document's own values — with
   `groups_note.sha256: "not computed: the file has not been read to the end"`. Surfacing the sentence is a
   route-and-screen change and was not made here.
+
+## 7. The 1 MiB head read, and the day the mount state stuck (2026-12-27 – 28)
+
+### 7.1 The 1 MiB deploy and its re-read
+
+Commit `a3d164d` raised the head ceiling to 1 MiB (PMC-11) and stamped `printer_id` and `read_at` in
+`store.WriteDoc` (PMC-12). It was installed at 02:50 UTC on 2026-12-27 by the documented path (clean
+`git archive`, `module add -approve`, one restart). The skipped map in the instance's `enrich.json` was
+cleared with `enrich.json.before-1mib` beside it, and the 216 versions the 256 KiB pass had left over were
+re-asked: **219 head requests, 69,330,334 bytes**, queue down to the 5 paths the printer no longer has,
+**skipped 0**. Every read that reached its file logged `read its head metadata (388 keys)` — the 1 MiB
+ceiling closed all 216 (each stopped at its own first G-code block, so their cost was their own prefix,
+not the cap). The 661 documents in `gen/1/meta/` stand; the largest are ~39 KB of parsed keys.
+
+### 7.2 The incident
+
+The light pass that ran after that install completed at 03:01:29 UTC (`files=1248 folders=341 requests=342
+deferred=0`). At **07:39 UTC** the printer had rebooted onto firmware 9.2.0 and the host failed one folder
+read (`deviceapi: the host could not answer`, `-32603`); a `device.storages.changed` frame left the
+module's per-printer storage state `absent` **while the pass was already rooted**. From then until 02:17
+UTC the next day:
+
+- `/status` answered `storage: "absent"`, `connection: "not answering"`, `deferred_folders: 341`; the row
+  said `backoff`. Connect itself saw the printer connected (`IDLE`) and its file listing API answered
+  normally; the device's storages reported `/usb` present.
+- The module's log carried one line a second: `folder "…" changed on the printer, so it is queued for a
+  read` → `answered nothing after 3 attempts: kept its 1248 rows and deferred it to the next pass` —
+  the mount gate refusing every folder read, the host's own announcements re-queueing one folder a
+  second. About **86,000 lines in 23 hours**.
+- The index was never damaged: `/files` answered 1,248 rows from generation 1 throughout, and `/file`
+  for `usb/rob/r4/enclosure/Both.bgcode` still answered `config_state: head`, `config_keys: 388`,
+  `material: FLEX`, `filament_g: 107.36`, `estimated_seconds: 29830`.
+
+**Cause.** `nextFolder` only asked for the storage root when `!work.rooted`; nothing else re-read it.
+Once the storage state went absent on an already-rooted pass, every folder was deferred for ever, and
+`QueueFolder` accepted the host's announcements in a loop that could not make progress. A resync frame
+(`lost continuity`) queued folders without clearing `rooted`, so even a reconnect did not re-read the
+mount.
+
+### 7.3 The fix and its live proof
+
+Commit `b9df838` (pushed to `main`):
+
+- `nextFolder` probes the storage root whenever the mount is not mounted, instead of handing out folders
+  the gate will refuse; a real absence is bounded by the per-printer backoff.
+- `QueueFolder` drops a folder announcement while the storage is absent — the root probe is the
+  recovery path, and a mounted storage re-queues the pass.
+- `SetStorage` clears the waiting retry; a mounted storage clears the mount so the root read
+  re-establishes it. A resync frame sets `rooted=false` so the root is read again first.
+- `TestStorageAbsentRecoversByRootProbe` fails on the code before the fix and passes after.
+
+Installed 02:16 UTC on 2026-12-28 (one install, one restart, grant unchanged, health 200, readiness
+`ready true, 8/8`). The recovery, from the module's own answers and log:
+
+```
+02:17:00  pass over storage usb, 341 folder(s) queued
+02:25:55  index completed files=1248 folders=341 requests=342 deferred=0 pruned=0
+          /printers: state idle, building false, deferred_folders 0, storage mounted, connection connected
+          /files: total 1248, completed_at 2026-12-28T02:25:55Z
+          log lines in the following 60 s: 0        (the one-a-second loop is gone)
+          /file Both.bgcode: material FLEX, filament_g 107.36, estimated_seconds 29830, config_keys 388
+          /bridges: slot 1 bound, password_set true, can_change true, count 5
+          bundle sha256 e521ea42… = the committed ui/dist/ui/index.js
+          module VmRSS 27,116 kB (26.5 MiB) against the 48 MiB ceiling
+```
+
+### 7.4 What §7 leaves open
+
+- **`printer_id` and `read_at` are zero on the 661 documents written before `a3d164d`.** PMC-12 stamps
+  every new write; the existing documents are not rewritten, because a version is read once (FR-83) and
+  rewriting one would assert its read happened now. Not rendered today.
+- **`full_pass_at` is null** until the first nightly generation rebuild (PMC-06) completes and swaps.
+- **No tag, release or publish**; version `0.1.0` in all four places; the whole-file `.gcode` read
+  remains off on the instance.
